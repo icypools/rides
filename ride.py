@@ -546,6 +546,113 @@ def import_peloton(csv_path):
     return counts
 
 
+PELOTON_POWER_FIX = 0.75   # the Peloton read high before 2026 (see README); same fix as the CSV
+PELOTON_FIX_UNTIL = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc).timestamp()
+
+
+def import_peloton_streams(download=True):
+    """Second-by-second data for Peloton classes, from Peloton's API (peloton.py). Classes already
+    in Rides (from the CSV) get their records; a class newer than any in Rides is added. An older
+    class with no match is one you removed from Rides: it is listed, not added."""
+    import peloton
+    if download:
+        peloton.download()
+    con = connect()
+    newest = con.execute("SELECT max(start_ts) FROM activities WHERE source='peloton'").fetchone()[0] or 0
+    counts, not_in_rides = {}, []
+    for path in sorted(peloton.PELOTON_DIR.glob("*.json")):
+        w = json.loads(path.read_text())
+        ts = int(w["start_time"])
+        # The CSV has start minutes, and its time-zone label ignores daylight saving (1 h off in
+        # summer): match to the minute, or to the minute an hour either way. Peloton's API time wins.
+        row = con.execute("SELECT id FROM activities WHERE source='peloton' AND (start_ts BETWEEN ?-59 AND ? "
+                          "OR abs(abs(start_ts-?)-3600) <= 59) ORDER BY abs(start_ts-?) LIMIT 1",
+                          (ts, ts, ts, ts)).fetchone()
+        ride_ = w.get("ride") or {}
+        title = ride_.get("title") or "Peloton ride"
+        if (ride_.get("instructor") or {}).get("name"):
+            title += f" with {ride_['instructor']['name']}"
+        if row:
+            aid = row[0]
+            if con.execute("SELECT 1 FROM records WHERE activity_id=? LIMIT 1", (aid,)).fetchone():
+                counts["known"] = counts.get("known", 0) + 1
+                continue
+            con.execute("UPDATE activities SET start_ts=?, start_time=? WHERE id=?",
+                        (ts, dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat().replace("+00:00", "Z"), aid))
+        elif ts > newest:
+            key = f"peloton:{ts}"
+            insert(con, "files", dict(sha256=key, path=str(path), imported_at=dt.datetime.now(dt.timezone.utc)
+                                      .isoformat(timespec="seconds"), status="imported"))
+            aid = insert(con, "activities", dict(
+                file_sha256=key, source="peloton", category="peloton", indoor=1, world="peloton",
+                title=title, sport="cycling", sub_sport="indoor_cycling",
+                start_time=dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+                start_ts=ts, has_gps=0, device_manufacturer="peloton"))
+            con.execute("UPDATE files SET activity_id=? WHERE sha256=?", (aid, key))
+            counts["new class"] = counts.get("new class", 0) + 1
+        else:
+            not_in_rides.append((ts, title, peloton.WORKOUT_URL.format(w["id"])))
+            continue
+        add_peloton_records(con, aid, w, peloton)
+        counts["streams added"] = counts.get("streams added", 0) + 1
+    con.commit()
+    print("peloton streams:", ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "nothing new")
+    for ts, title, url in not_in_rides:
+        print(f"peloton: not in Rides (deleted?): {dt.datetime.fromtimestamp(ts):%Y-%m-%d %H:%M} {title} {url}")
+    if counts.get("streams added"):
+        backup()
+    con.close()
+    return counts, not_in_rides
+
+
+def add_peloton_records(con, aid, w, peloton):
+    secs, m, units = peloton.streams(w)
+    fix = PELOTON_POWER_FIX if w["start_time"] < PELOTON_FIX_UNTIL else 1.0
+    to_ms = 1.609344 / 3.6 if (units.get("speed") or "mph") == "mph" else 1 / 3.6
+    val = lambda slug, i: (m.get(slug) or [None] * (i + 1))[i] if i < len(m.get(slug) or []) else None
+    rows, dist, last_t = [], 0.0, 0
+    for i, t in enumerate(secs):
+        t = int(t)
+        spd = val("speed", i)
+        spd = spd * to_ms if spd is not None else None
+        if spd:
+            dist += spd * max(0, t - last_t)
+        last_t = t
+        pw = val("output", i)
+        res = val("resistance", i)
+        rows.append(dict(activity_id=aid, t=t, dist_m=int(dist),
+                         speed_cms=int(spd * 100) if spd is not None else None,
+                         power=round(pw * fix) if pw is not None else None,
+                         cadence=val("cadence", i), hr=val("heart_rate", i) or None,
+                         extra=json.dumps({"resistance": res}) if res is not None else None))
+    seen = set()
+    rows = [r for r in rows if not (r["t"] in seen or seen.add(r["t"]))]
+    con.executemany("INSERT OR REPLACE INTO records (activity_id, t, dist_m, speed_cms, power, cadence, hr, extra) "
+                    "VALUES (:activity_id, :t, :dist_m, :speed_cms, :power, :cadence, :hr, :extra)", rows)
+    p = [r["power"] for r in rows if r["power"] is not None]
+    p1s = resample_1s([r["t"] for r in rows if r["power"] is not None], p) if p else []
+    con.execute("DELETE FROM power_bests WHERE activity_id=?", (aid,))
+    con.executemany("INSERT INTO power_bests VALUES (?,?,?)",
+                    [(aid, d, x) for d, x in best_averages(p1s, POWER_DURATIONS).items()])
+    hr = [r["hr"] for r in rows if r["hr"]]
+    cad = [r["cadence"] for r in rows if r["cadence"] is not None]
+    spd = [r["speed_cms"] / 100 for r in rows if r["speed_cms"] is not None]
+    secs_total = rows[-1]["t"] if rows else None
+    a = dict(np=normalized_power(p1s) if p1s else None, max_power=max(p) if p else None,
+             max_hr=max(hr) if hr else None, max_cadence=max(cad) if cad else None,
+             max_speed=max(spd) if spd else None, has_power=int(bool(p)), has_hr=int(bool(hr)),
+             avg_power=sum(p1s) / len(p1s) if p1s else None,
+             work_kj=sum(p1s) / 1000 if p1s else None, avg_hr=sum(hr) / len(hr) if hr else None,
+             avg_cadence=sum(cad) / len(cad) if cad else None,
+             distance_m=dist or None, elapsed_s=secs_total, moving_s=secs_total,
+             avg_speed=dist / secs_total if dist and secs_total else None)
+    # Keep the CSV's numbers where it had them; fill in what it lacked (NP, maxima) from the stream.
+    cur = dict(zip(a, con.execute(f"SELECT {','.join(a)} FROM activities WHERE id=?", (aid,)).fetchone()))
+    upd = {k: v for k, v in a.items() if v is not None and (cur[k] is None or k.startswith(("max_", "np", "has_")))}
+    if upd:
+        con.execute(f"UPDATE activities SET {', '.join(k + '=?' for k in upd)} WHERE id=?", [*upd.values(), aid])
+
+
 def insert(con, table, row):
     cols = ",".join(row)
     q = ",".join("?" * len(row))
@@ -772,6 +879,13 @@ def cmd_open(args, window=False):
                 with sync_lock:
                     try:
                         added = sync_new()
+                        import peloton
+                        if peloton.has_login():   # new Peloton classes, with their second-by-second data
+                            try:
+                                c, _ = import_peloton_streams()
+                                added += c.get("new class", 0)
+                            except Exception as e:   # Peloton trouble shouldn't stop the Garmin sync
+                                print("peloton sync failed:", e)
                         when = garmin.key_expiry()
                         return self.reply(200, {"added": added, "key_expires": when.isoformat(),
                                                 "key_days_left": (when - dt.date.today()).days,
@@ -836,6 +950,9 @@ def main():
     p = sub.add_parser("import-peloton", help="add classes from Peloton's workouts CSV export")
     p.add_argument("csv")
     p.set_defaults(fn=cmd_peloton)
+    p = sub.add_parser("sync-peloton", help="download second-by-second data for your Peloton classes")
+    p.add_argument("--offline", action="store_true", help="only import data already downloaded")
+    p.set_defaults(fn=lambda a: import_peloton_streams(download=not a.offline))
     p = sub.add_parser("rebuild-segments", help="recompute segments from the database")
     p.set_defaults(fn=cmd_rebuild)
     args = ap.parse_args()

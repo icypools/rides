@@ -1,6 +1,6 @@
 :root {
   --bg: #f7f7f5; --panel: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e4e3de;
-  --accent: #e8590c; --power: #7048e8; --hr: #e03131; --cad: #1c7ed6; --alt: #868e96; --speed: #2b8a3e;
+  --accent: #e8590c; --power: #7048e8; --hr: #e03131; --cad: #1c7ed6; --res: #f08c00; --alt: #868e96; --speed: #2b8a3e;
   --zwift: #f76707; --garmin: #1971c2; --outdoor: #1971c2; --peloton: #c92a2a; --indoor: #868e96;
 }
 @media (prefers-color-scheme: dark) {

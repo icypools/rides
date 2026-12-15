@@ -297,7 +297,8 @@ function drawMap(el, lines, world) {
 function ridePage(id) {
   const a = q1("SELECT * FROM activities WHERE id = ?", [id]);
   if (!a) { app.innerHTML = "<p>Ride not found.</p>"; return; }
-  const recs = q("SELECT t, lat_e6, lon_e6, alt_dm, dist_m, speed_cms, power, cadence, hr, temp FROM records WHERE activity_id = ? ORDER BY t", [id]);
+  const recs = q(`SELECT t, lat_e6, lon_e6, alt_dm, dist_m, speed_cms, power, cadence, hr, temp,
+    json_extract(extra, '$.resistance') resistance FROM records WHERE activity_id = ? ORDER BY t`, [id]);
   const laps = q("SELECT * FROM laps WHERE activity_id = ? ORDER BY idx", [id]);
   const bests = q("SELECT duration_s, watts FROM power_bests WHERE activity_id = ? ORDER BY duration_s", [id]);
   const efforts = q(`SELECT e.*, s.name, s.kind, s.id sid, s.effort_count, s.distance_m, s.avg_grade FROM segment_efforts e JOIN segments s ON s.id = e.segment_id
@@ -398,11 +399,12 @@ function rideCharts(recs, a) {
     { key: "power", k: 1, label: "Power", unit: "W", color: css("--power") },
     { key: "hr", k: 1, label: "Heart rate", unit: "bpm", color: css("--hr") },
     { key: "cadence", k: 1, label: "Cadence", unit: "rpm", color: css("--cad") },
+    { key: "resistance", k: 1, label: "Resistance", unit: "%", color: css("--res") },
     { key: "speed_cms", k: imperial ? 0.02236936 : 0.036, label: "Speed", unit: fmt.speedU(), color: css("--speed"), dp: 1 },
     { key: "alt_dm", k: imperial ? 0.328084 : 0.1, label: "Elevation", unit: fmt.elevU(), color: css("--alt"), fill: true },
   ].filter(m => recs.some(r => r[m.key] != null && r[m.key] !== 0));
   if (!metrics.length) {
-    panel.innerHTML = `<p class="muted">${a.category === "peloton" ? "Peloton's export only has class totals, not second-by-second data." : "No recorded data."}</p>`;
+    panel.innerHTML = `<p class="muted">${"No recorded data."}</p>`;
     return;
   }
   let hoverT = null, band = null;

@@ -62,6 +62,15 @@ watts and total output of classes before 2026 were multiplied by 0.75, which lin
 40–70 minute rides up with Zwift rides of the same length in the same years. The corrected
 CSV is `peloton-workouts.csv`; the untouched export is `peloton-workouts.original.csv`.
 
+**Second-by-second data** (`ride.py sync-peloton`, also run by every sync in the app):
+`peloton.py` signs in to the API Peloton's own website uses (api.onepeloton.com; unofficial, so
+it may change) and downloads each class's power, cadence, resistance, speed and heart rate.
+Raw class data is kept in `~/Library/Application Support/Ridelog/peloton/`. Power before 2026
+gets the same 0.75 fix. Sign-in: put your Peloton email and password in the Keychain once with
+`security add-generic-password -s ridelog-peloton -a EMAIL -w`; the first run swaps them for a
+renewable token (Keychain item `ridelog-peloton-token`), after which the password entry can be
+deleted. Classes you deleted from Rides are listed, not re-added.
+
 In the app, the Outdoor / Zwift / Peloton checkboxes at the top choose which rides count
 in the ride list and trends.
 
