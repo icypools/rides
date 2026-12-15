@@ -338,6 +338,34 @@ function hoverDot(ll, color) {
     icon: L.divIcon({ className: "hover-dot", html: `<span style="background:${color}"></span>`, iconSize: [16, 16], iconAnchor: [8, 8] }) });
 }
 
+// OpenStreetMap tiles turned grey pixel by pixel, so the grey is in the picture itself
+// (a CSS filter is skipped by window snapshots and some screenshots).
+function greyTiles() {
+  const Grey = L.TileLayer.extend({
+    createTile(coords, done) {
+      const tile = document.createElement("canvas"), size = this.getTileSize();
+      tile.width = size.x; tile.height = size.y;
+      const img = new Image();
+      img.crossOrigin = "anonymous";
+      img.onload = () => {
+        const ctx = tile.getContext("2d");
+        ctx.drawImage(img, 0, 0, size.x, size.y);
+        const d = ctx.getImageData(0, 0, size.x, size.y), px = d.data;
+        for (let i = 0; i < px.length; i += 4) {
+          const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+          px[i] = px[i + 1] = px[i + 2] = Math.min(255, 128 + (g - 128) * 0.85 + 12);   // softer contrast, a touch lighter
+        }
+        ctx.putImageData(d, 0, 0);
+        done(null, tile);
+      };
+      img.onerror = e => done(e, tile);
+      img.src = this.getTileUrl(coords);
+      return tile;
+    },
+  });
+  return new Grey("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
+}
+
 const RIDE_BLUE = "#1c4fd8";   // outdoor ride lines; segments and selections are orange against it
 
 function drawMap(el, lines, world) {
@@ -357,8 +385,7 @@ function drawMap(el, lines, world) {
     el.style.background = "#cfd8c9";
     L.polyline(worldRoads(world), { color: "#fff", weight: 5, opacity: 1, interactive: false }).addTo(map);
   } else {
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-      { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors", className: "muted-tiles" }).addTo(map);   // grey, like the Trends map
+    greyTiles().addTo(map);   // grey, like the Trends map
   }
   let bounds;
   for (const { pts, color, weight, arrows } of lines) {
@@ -633,8 +660,7 @@ function lifetimeMap() {
   if (!q1("SELECT 1 x FROM sqlite_master WHERE name = 'route_lines'")) { panel.hidden = panel.previousElementSibling.hidden = true; return () => {}; }
   const m = L.map(el, { zoomSnap: 0.25, scrollWheelZoom: false, preferCanvas: true });
   charts.push({ destroy: () => m.remove(), canvas: {} });
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-    { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors", className: "muted-tiles" }).addTo(m);
+  greyTiles().addTo(m);
   m.on("click", () => m.scrollWheelZoom.enable());
   m.on("mouseout", () => m.scrollWheelZoom.disable());
   const group = L.layerGroup().addTo(m), color = RIDE_BLUE;   // deep blue: stands out on a grey map
@@ -666,11 +692,11 @@ function trendsPage() {
     <h2>Everywhere you've ridden</h2>
     <div class="panel"><div id="life-map" class="life-map"></div>
       <div class="legend-note" id="life-note">Every outdoor ride. Click the map to zoom with the scroll wheel or trackpad.</div></div>
+    <h2>Best power curve</h2>
+    <div class="panel"><div class="chart"><canvas id="c-curve"></canvas></div></div>
     <h2>FTP estimate</h2>
     <div class="panel"><div class="chart"><canvas id="c-ftp"></canvas></div>
       <div class="legend-note">95% of your best 20-minute power in the 90 days before each point. Only rides with power count.</div></div>
-    <h2>Best power curve</h2>
-    <div class="panel"><div class="chart"><canvas id="c-curve"></canvas></div></div>
     <h2>Best efforts over time</h2>
     <div class="panel"><div class="chart tall"><canvas id="c-bests-time"></canvas></div>
       <div class="legend-note">Best of each month.</div></div>`;
@@ -686,7 +712,7 @@ function trendsPage() {
     const first = weeks ? now - (weeks - 1) * 7 * 864e5 : weekStart(acts[0].start_ts);
     const monthly = document.getElementById("period").value === "month";
     localStorage.setItem("trendPeriod", monthly ? "month" : "week");
-    if (weeks !== lastRange) { lastRange = weeks; drawLifeMap(weeks ? first / 1000 : 0); }   // the map follows the time frame
+    if (weeks !== lastRange) { lastRange = weeks; drawLifeMap(weeks ? first / 1000 : 0); drawPower(weeks ? first / 1000 : 0); }   // the map and power charts follow the time frame
     const monthStart = ts => { const d = new Date(ts * 1000); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); };
     const bucket = monthly ? monthStart : weekStart;
     const keys = [];
@@ -721,41 +747,51 @@ function trendsPage() {
   drawWeekly();
 
 
-  // FTP estimate: sample every 7 days from the first ride with power
-  const b20 = q(`SELECT a.start_ts, b.watts FROM power_bests b JOIN activities a ON a.id = b.activity_id
-                 WHERE b.duration_s = 1200 AND ${catSql("a.")} ORDER BY a.start_ts`);
-  if (b20.length) {
+  // Power charts for the time frame: best power curve, FTP estimate and monthly bests. The last two
+  // share one time axis (same start, end and left edge), so their dates line up.
+  function drawPower(since) {
+    charts.filter(c => ["c-curve", "c-ftp", "c-bests-time"].includes(c.canvas.id)).forEach(c => { c.destroy(); charts.splice(charts.indexOf(c), 1); });
+    const nowMs = Date.now();
+    const b20 = q(`SELECT a.start_ts, b.watts FROM power_bests b JOIN activities a ON a.id = b.activity_id
+                   WHERE b.duration_s = 1200 AND ${catSql("a.")} ORDER BY a.start_ts`);
+    const firstPower = q(`SELECT min(a.start_ts) t FROM power_bests b JOIN activities a ON a.id = b.activity_id WHERE ${catSql("a.")}`)[0]?.t;
+    if (firstPower == null) return;
+    const from = Math.max(since, firstPower) * 1000;
+    const timeAxis = { type: "linear", min: from, max: nowMs, ticks: { callback: v => ymd(v), maxTicksLimit: 10 } };
+    const yWidth = { afterFit: sc => { sc.width = 56; } };
+
+    // Best power curve: this time frame against all time
+    const curve = s => Object.fromEntries(q(`SELECT duration_s, max(watts) w FROM power_bests b JOIN activities a ON a.id = b.activity_id
+        WHERE a.start_ts >= ? AND ${catSql("a.")} GROUP BY duration_s`, [s]).map(r => [r.duration_s, Math.round(r.w)]));
+    const durs = q(`SELECT DISTINCT duration_s d FROM power_bests b JOIN activities a ON a.id = b.activity_id WHERE ${catSql("a.")} ORDER BY d`).map(r => r.d);
+    const all = curve(0), cur = since ? curve(since) : null;
+    const label = document.getElementById("range").selectedOptions[0].textContent;
+    lineChart(document.getElementById("c-curve"), [
+      { label: "All time", data: durs.map(d => all[d] ?? null), borderColor: css("--muted"), backgroundColor: css("--muted") },
+      ...(cur ? [{ label, data: durs.map(d => cur[d] ?? null), borderColor: css("--power"), backgroundColor: css("--power") }] : []),
+    ], { labels: durs.map(fmt.durLabel), points: true, yTitle: "W" });
+
+    // FTP estimate: every 7 days
     const pts = [];
-    for (let t = b20[0].start_ts; t <= Date.now() / 1000 + 86400 * 7; t += 7 * 86400) {
+    for (let t = from / 1000; t <= nowMs / 1000; t += 7 * 86400) {
       const win = b20.filter(r => r.start_ts <= t && r.start_ts > t - 90 * 86400);
       if (win.length) pts.push({ x: t * 1000, y: Math.round(0.95 * Math.max(...win.map(r => r.watts))) });
     }
     lineChart(document.getElementById("c-ftp"), [{ label: "FTP estimate (W)", data: pts, borderColor: css("--power"), backgroundColor: css("--power"), stepped: true }],
-      { parsing: false, x: { type: "linear", ticks: { callback: v => ymd(v), maxTicksLimit: 10 } }, yTitle: "W",
-        tooltip: { callbacks: { title: it => ymd(it[0].parsed.x) } } });
+      { parsing: false, x: timeAxis, yTitle: "W", y: yWidth, tooltip: { callbacks: { title: it => ymd(it[0].parsed.x) } } });
+
+    // Best of each month for 5s / 1m / 5m / 20m, placed mid-month on the same time axis
+    const monthly = q(`SELECT strftime('%Y-%m', a.start_ts, 'unixepoch', 'localtime') m, b.duration_s d, max(b.watts) w
+        FROM power_bests b JOIN activities a ON a.id = b.activity_id WHERE b.duration_s IN (5, 60, 300, 1200) AND ${catSql("a.")}
+        AND a.start_ts >= ? GROUP BY m, d ORDER BY m`, [from / 1000]);
+    const mid = m => { const [y, mo] = m.split("-").map(Number); return new Date(y, mo - 1, 15).getTime(); };
+    const colors = { 5: css("--hr"), 60: css("--accent"), 300: css("--cad"), 1200: css("--power") };
+    lineChart(document.getElementById("c-bests-time"), [5, 60, 300, 1200].map(d => ({
+      label: fmt.durLabel(d), borderColor: colors[d], backgroundColor: colors[d],
+      data: monthly.filter(r => r.d === d).map(r => ({ x: mid(r.m), y: Math.round(r.w) })),
+    })), { parsing: false, points: true, yTitle: "W", x: timeAxis, y: Object.assign({ type: "logarithmic" }, yWidth),
+           tooltip: { mode: "nearest", intersect: false, callbacks: { title: it => new Date(it[0].parsed.x).toLocaleDateString(undefined, { month: "long", year: "numeric" }) } } });
   }
-
-  // Power curve: all time vs last 90 days vs last 365 days
-  const nowS = Date.now() / 1000;
-  const curve = since => Object.fromEntries(q(`SELECT duration_s, max(watts) w FROM power_bests b JOIN activities a ON a.id = b.activity_id
-      WHERE a.start_ts >= ? AND ${catSql("a.")} GROUP BY duration_s`, [since]).map(r => [r.duration_s, Math.round(r.w)]));
-  const durs = q(`SELECT DISTINCT duration_s d FROM power_bests b JOIN activities a ON a.id = b.activity_id WHERE ${catSql("a.")} ORDER BY d`).map(r => r.d);
-  const all = curve(0), y1 = curve(nowS - 365 * 86400), d90 = curve(nowS - 90 * 86400);
-  lineChart(document.getElementById("c-curve"), [
-    { label: "All time", data: durs.map(d => all[d] ?? null), borderColor: css("--muted"), backgroundColor: css("--muted") },
-    { label: "Last 12 months", data: durs.map(d => y1[d] ?? null), borderColor: css("--cad"), backgroundColor: css("--cad") },
-    { label: "Last 90 days", data: durs.map(d => d90[d] ?? null), borderColor: css("--power"), backgroundColor: css("--power") },
-  ], { labels: durs.map(fmt.durLabel), points: true, yTitle: "W" });
-
-  // Monthly bests for 5s / 1m / 5m / 20m
-  const monthly = q(`SELECT strftime('%Y-%m', a.start_ts, 'unixepoch', 'localtime') m, b.duration_s d, max(b.watts) w
-      FROM power_bests b JOIN activities a ON a.id = b.activity_id WHERE b.duration_s IN (5, 60, 300, 1200) AND ${catSql("a.")} GROUP BY m, d ORDER BY m`);
-  const months = [...new Set(monthly.map(r => r.m))];
-  const colors = { 5: css("--hr"), 60: css("--accent"), 300: css("--cad"), 1200: css("--power") };
-  lineChart(document.getElementById("c-bests-time"), [5, 60, 300, 1200].map(d => ({
-    label: fmt.durLabel(d), borderColor: colors[d], backgroundColor: colors[d], spanGaps: true,
-    data: months.map(m => { const r = monthly.find(x => x.m === m && x.d === d); return r ? Math.round(r.w) : null; }),
-  })), { labels: months, points: true, yTitle: "W", y: { type: "logarithmic" } });
 }
 
 // ------------------------------------------------------------ segments
