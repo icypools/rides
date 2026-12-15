@@ -27,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         window.delegate = self
         window.setFrameAutosaveName("RidesMain")
         if !window.setFrameUsingName("RidesMain") { window.center() }
+        web.pageZoom = UserDefaults.standard.object(forKey: "zoom") as? CGFloat ?? 1.0
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         load(attempt: 0)
@@ -74,6 +75,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Rides", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
+        appMenu.insertItem(withTitle: "Save Screenshot of Whole Page", action: #selector(saveScreenshot), keyEquivalent: "s", at: 1)
+
+        let viewItem = NSMenuItem(); main.addItem(viewItem)
+        let view = NSMenu(title: "View")
+        view.addItem(withTitle: "Actual Size", action: #selector(zoomReset), keyEquivalent: "0")
+        view.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "=")
+        let plus = view.addItem(withTitle: "Zoom In", action: #selector(zoomIn), keyEquivalent: "+")
+        plus.isHidden = true; plus.allowsKeyEquivalentWhenHidden = true
+        view.addItem(withTitle: "Zoom Out", action: #selector(zoomOut), keyEquivalent: "-")
+        viewItem.submenu = view
+
         let editItem = NSMenuItem(); main.addItem(editItem)
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -84,6 +96,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 
     @objc func reload() { web.reload() }
+
+    // Cmd+ / Cmd- / Cmd-0, remembered between launches.
+    func setZoom(_ z: CGFloat) {
+        web.pageZoom = min(3.0, max(0.3, z))
+        UserDefaults.standard.set(web.pageZoom, forKey: "zoom")
+    }
+    @objc func zoomIn() { setZoom(web.pageZoom * 1.1) }
+    @objc func zoomOut() { setZoom(web.pageZoom / 1.1) }
+    @objc func zoomReset() { setZoom(1.0) }
+
+    // Cmd-S: the whole page (not just what is on screen) as a PNG on the Desktop.
+    @objc func saveScreenshot() {
+        web.createPDF(configuration: WKPDFConfiguration()) { result in
+            guard case .success(let data) = result, let rep = NSPDFImageRep(data: data) else {
+                NSSound.beep(); return
+            }
+            let scale: CGFloat = 2
+            let w = Int(rep.bounds.width * scale), h = Int(rep.bounds.height * scale)
+            guard let bmp = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bmp)
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: w, height: h).fill()
+            rep.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+            NSGraphicsContext.restoreGraphicsState()
+            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
+            let url = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Desktop/Rides \(f.string(from: Date())).png")
+            if let png = bmp.representation(using: .png, properties: [:]), (try? png.write(to: url)) != nil {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else {
+                NSSound.beep()
+            }
+        }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 
