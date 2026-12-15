@@ -950,7 +950,10 @@ def cmd_open(args, window=False):
                             except Exception as e:   # Peloton trouble shouldn't stop the Garmin sync
                                 print("peloton sync failed:", e)
                         when = garmin.key_expiry()
-                        return self.reply(200, {"added": added, "key_expires": when.isoformat(),
+                        c = connect()
+                        n, newest = c.execute("SELECT count(*), max(start_ts) FROM activities").fetchone()
+                        c.close()
+                        return self.reply(200, {"added": added, "rides": n, "newest": newest, "key_expires": when.isoformat(),
                                                 "key_days_left": (when - dt.date.today()).days,
                                                 "key_page": garmin.KEY_PAGE})
                     except garmin.GarminError as e:

@@ -107,12 +107,16 @@ async function checkGarmin() {
     const r = await (await fetch("api/sync", { method: "POST" })).json();
     keyNotice(r);
     if (r.error) return say(r.error, "error");
-    if (!r.added) { say("Up to date with Garmin."); return setTimeout(() => say(""), 4000); }
+    // Rides can also arrive without this window asking (another window's sync, a command-line
+    // import), so reload whenever the server has rides this window doesn't.
+    const mine = q1("SELECT count(*) n, max(start_ts) newest FROM activities");
+    const stale = r.rides != null && (r.rides !== mine.n || r.newest !== mine.newest);
+    if (!r.added && !stale) { say("Up to date with Garmin."); return setTimeout(() => say(""), 4000); }
     const y = window.scrollY;
     db = await fetchDb();
     route();
     requestAnimationFrame(() => window.scrollTo(0, y));
-    say(`Added ${r.added} new ride${r.added > 1 ? "s" : ""} from Garmin.`, "ok");
+    say(r.added ? `Added ${r.added} new ride${r.added > 1 ? "s" : ""} from Garmin.` : "Loaded your latest rides.", "ok");
     setTimeout(() => say(""), 8000);
   } catch (e) {
     say("Could not reach the Rides app to sync: " + e.message, "error");
