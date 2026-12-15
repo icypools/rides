@@ -1,3 +1,15 @@
 .venv/
 __pycache__/
 .DS_Store
+# Ride data never belongs in this repo (it lives in ~/Documents/Rides and
+# ~/Library/Application Support/Ridelog). Belt and braces:
+*.fit
+*.zip
+*.sqlite
+*.sqlite-*
+*.csv
+*.tsv
+places.json
+titles.json
+manifest.json
+data/
