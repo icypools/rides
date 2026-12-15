@@ -21,7 +21,8 @@ Garmin emails about a week before expiry, then save the new key the same way.
 Click **Rides** (in ~/Applications; keep it in the Dock). It is its own Mac app with its own
 window: it opens your rides right away, checks Garmin for new ones in the background, and
 adds them. Closing the window (or Cmd-Q) stops everything; nothing runs in between.
-Cmd+ / Cmd- / Cmd-0 zoom (remembered between launches). Cmd-S saves a PNG of the whole
+Back button in the top bar, Cmd-[ / Cmd-] or a two-finger swipe go back and forward (back restores where you
+had scrolled). Cmd+ / Cmd- / Cmd-0 zoom (remembered between launches). Cmd-S saves a PNG of the whole
 page, top to bottom, to the Desktop.
 `make-app.sh` builds it from `mac/Rides.swift` (needs Xcode's command line tools).
 Log: `~/Library/Logs/Rides.log`.

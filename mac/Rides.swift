@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         let config = WKWebViewConfiguration()
         web = WKWebView(frame: .zero, configuration: config)
         web.uiDelegate = self
+        web.allowsBackForwardNavigationGestures = true   // two-finger swipe back and forward
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 900),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
@@ -86,6 +87,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         view.addItem(withTitle: "Zoom Out", action: #selector(zoomOut), keyEquivalent: "-")
         viewItem.submenu = view
 
+        let goItem = NSMenuItem(); main.addItem(goItem)
+        let go = NSMenu(title: "Go")
+        go.addItem(withTitle: "Back", action: #selector(goBack), keyEquivalent: "[")
+        go.addItem(withTitle: "Forward", action: #selector(goForward), keyEquivalent: "]")
+        goItem.submenu = go
+
         let editItem = NSMenuItem(); main.addItem(editItem)
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
@@ -96,6 +103,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
     }
 
     @objc func reload() { web.reload() }
+    @objc func goBack() { if web.canGoBack { web.goBack() } }
+    @objc func goForward() { if web.canGoForward { web.goForward() } }
 
     // Cmd+ / Cmd- / Cmd-0, remembered between launches.
     func setZoom(_ z: CGFloat) {

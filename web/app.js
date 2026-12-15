@@ -104,12 +104,28 @@ async function syncWithGarmin() {
   }
 }
 
+// Back navigation: the pages you came through (to enable the Back button) and where you had scrolled.
+const navStack = [location.hash || "#/"], scrollAt = {};
+const backBtn = () => { document.getElementById("back").disabled = navStack.length < 2; };
+
 async function load() {
   SQL = await initSqlJs({ locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}` });
   db = await fetchDb(document.getElementById("loading"));
-  window.addEventListener("hashchange", route);
+  window.addEventListener("hashchange", e => {
+    // Remember where you were on the page you left; going back puts you there again.
+    const from = new URL(e.oldURL).hash || "#/";
+    scrollAt[from] = window.scrollY;
+    const here = location.hash || "#/";
+    const back = navStack.length > 1 && navStack[navStack.length - 2] === here;
+    if (back) navStack.pop(); else navStack.push(here);
+    route();
+    if (back && scrollAt[here]) requestAnimationFrame(() => window.scrollTo(0, scrollAt[here]));
+    backBtn();
+  });
+  document.getElementById("back").onclick = () => history.back();
   catBoxes();
   route();
+  backBtn();
   syncWithGarmin();
 }
 
