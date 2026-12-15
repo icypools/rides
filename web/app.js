@@ -366,7 +366,7 @@ function greyTiles() {
   return new Grey("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
 }
 
-const SEG_BLUE = "#1c4fd8";   // segments and selections; ride lines are orange (--accent) on every map
+const SEG_BLUE = "#1c4fd8";   // a segment or range picked inside a ride; the main line (ride or segment) is orange on every map
 
 function drawMap(el, lines, world) {
   const indoor = world && world !== "outdoor";
@@ -973,7 +973,7 @@ function segmentPage(id) {
     <p class="legend-note">To give this segment a name, add it to <code>${s.world === "outdoor" ? "~/Library/Application Support/Ridelog/my-segments.json" : "segments.json"}</code> with
       <code>"world": "${esc(s.world)}", "start": [${s.start_lat.toFixed(6)}, ${s.start_lon.toFixed(6)}], "end": [${s.end_lat.toFixed(6)}, ${s.end_lon.toFixed(6)}]</code>
       and run <code>./ride.py rebuild-segments</code>.</p>`;
-  drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: SEG_BLUE, weight: 5, arrows: true }], s.world);
+  drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5, arrows: true }], s.world);
   if ((s.kind === "climb" || s.kind === "descent") && best) climbProfile(s, best);
   const chron = [...efforts].reverse();
   lineChart(document.getElementById("c-seg"), [{ label: "Time", data: chron.map(e => ({ x: e.start_ts * 1000, y: e.elapsed_s })),
