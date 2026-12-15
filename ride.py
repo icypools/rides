@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""ridelog: import .fit rides into one SQLite database and serve the web app.
+"""ridelog: your rides in one SQLite database, with a web app to look at them.
 
 Commands:
-  ride.py sync                          download new rides from Garmin's Personal API, then import
-  ride.py import [FOLDER_OR_FILE ...]   add new rides (skips files already imported, by SHA-256)
+  ride.py open                          sync from Garmin, open the app in your browser; stops when you close it
+  ride.py sync [--since YYYY-MM-DD]     download new rides from Garmin's Personal API, then import
+  ride.py import [FOLDER_OR_FILE ...]   add .fit files (skips files already imported, by SHA-256)
   ride.py rebuild-segments              recompute segments and efforts from the database only
-  ride.py serve [--port 8000]           open the app locally at http://localhost:8000
+
+Data (original .fit files and rides.sqlite) lives in ~/Documents/Rides, or in
+RIDELOG_DATA if that is set. Nothing is stored in this code folder.
 """
 import argparse
 import datetime as dt
@@ -22,10 +25,10 @@ import fitdecode
 import segments
 
 ROOT = Path(__file__).resolve().parent
-DB_PATH = ROOT / "data" / "rides.sqlite"
-# Where original .fit files live. Point RIDELOG_FIT_DIR at an iCloud Drive folder to keep
-# them there, e.g. ~/Library/Mobile Documents/com~apple~CloudDocs/Rides
-FIT_DIR = Path(os.environ.get("RIDELOG_FIT_DIR", ROOT / "data" / "raw")).expanduser()
+DATA_DIR = Path(os.environ.get("RIDELOG_DATA", "~/Documents/Rides")).expanduser()
+DB_PATH = DATA_DIR / "rides.sqlite"
+FIT_DIR = DATA_DIR / "fit"          # original .fit files, the source of truth
+PORT = 8765
 
 SEMI = 180.0 / 2**31
 POWER_DURATIONS = [1, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600]
@@ -448,11 +451,10 @@ def import_file(con, path, titles):
     return "imported"
 
 
-def cmd_import(args):
-    paths = [Path(p).expanduser() for p in (args.paths or [FIT_DIR])]
-    files = []
-    titles = {}
+def import_paths(paths):
+    files, titles = [], {}
     for p in paths:
+        p = Path(p).expanduser()
         if p.is_dir():
             titles.update(load_sidecar_titles(p))
             files += sorted(x for x in p.rglob("*") if x.suffix.lower() == ".fit")
@@ -467,7 +469,7 @@ def cmd_import(args):
     for i, f in enumerate(files, 1):
         status = import_file(con, f, titles)
         counts[status] = counts.get(status, 0) + 1
-        if status not in ("known",):
+        if status != "known":
             print(f"[{i}/{len(files)}] {status:9} {f.name}")
         if i % 50 == 0:
             con.commit()
@@ -475,30 +477,34 @@ def cmd_import(args):
     print("summary:", ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no .fit files found")
     if counts.get("imported"):
         segments.rebuild(con)
-    con.execute("VACUUM")
     con.close()
+    return counts
+
+
+def sync_new(since=None):
+    """Download new rides from Garmin and import them. Returns the number of rides added."""
+    import garmin
+    if not since:
+        con = connect()
+        last = con.execute("SELECT max(start_ts) FROM activities").fetchone()[0]
+        con.close()
+        since = (dt.date.fromtimestamp(last) - dt.timedelta(days=2)).isoformat() if last else "2000-01-01"
+    dest = FIT_DIR / "garmin-api"
+    new = garmin.sync(dest, since)
+    print(f"{len(new)} new file(s) from Garmin")
+    return import_paths(new).get("imported", 0) if new else 0
+
+
+def cmd_import(args):
+    import_paths(args.paths or [FIT_DIR])
 
 
 def cmd_sync(args):
     import garmin
-    con = connect()
-    last = con.execute("SELECT max(start_ts) FROM activities").fetchone()[0]
-    con.close()
-    if args.since:
-        since = args.since
-    elif last:
-        since = (dt.date.fromtimestamp(last) - dt.timedelta(days=2)).isoformat()
-    else:
-        since = "2000-01-01"
-    dest = FIT_DIR / "garmin-api"
     try:
-        new = garmin.sync(dest, since)
+        sync_new(args.since)
     except garmin.GarminError as e:
         sys.exit(str(e))
-    print(f"{len(new)} new file(s) from Garmin")
-    if new:
-        args.paths = [str(dest)]
-        cmd_import(args)
 
 
 def cmd_rebuild(args):
@@ -508,25 +514,90 @@ def cmd_rebuild(args):
     con.close()
 
 
-def cmd_serve(args):
+def cmd_open(args):
+    """Serve the app on localhost, open it, and quit a little after the last tab closes."""
     import functools
     import http.server
+    import subprocess
+    import threading
+    import time
+    import urllib.request
+
+    url = f"http://localhost:{PORT}/"
+    try:  # already open in another window: just show it
+        urllib.request.urlopen(url + "api/ping", timeout=2)
+        subprocess.run(["open", url])
+        return
+    except Exception:
+        pass
+
+    timeout = 180  # browsers slow timers in background tabs to about once a minute
+    state = {"seen": time.time()}
+    sync_lock = threading.Lock()
 
     class Handler(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def end_headers(self):
+            self.send_header("Cache-Control", "no-cache")
+            super().end_headers()
+
         def translate_path(self, path):
             if path.split("?")[0] == "/rides.sqlite":
                 return str(DB_PATH)
             return super().translate_path(path)
 
-    handler = functools.partial(Handler, directory=str(ROOT / "web"))
-    print(f"ridelog at http://localhost:{args.port}  (Ctrl+C to stop)")
-    http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler).serve_forever()
+        def reply(self, code, body=None):
+            data = json.dumps(body).encode() if body is not None else b""
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            if self.path.startswith("/api/ping"):
+                state["seen"] = time.time()
+                return self.reply(200, {"ok": True})
+            return super().do_GET()
+
+        def do_POST(self):
+            if self.path.startswith("/api/bye"):
+                state["seen"] = time.time() - timeout + 15  # quit soon unless another tab pings
+                return self.reply(204)
+            if self.path.startswith("/api/sync"):
+                import garmin
+                with sync_lock:
+                    try:
+                        return self.reply(200, {"added": sync_new()})
+                    except garmin.GarminError as e:
+                        return self.reply(200, {"added": 0, "error": str(e)})
+                    except Exception as e:
+                        return self.reply(200, {"added": 0, "error": f"Sync failed: {e}"})
+            self.reply(404)
+
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", PORT), functools.partial(Handler, directory=str(ROOT / "web")))
+
+    def watchdog():
+        while time.time() - state["seen"] < timeout or sync_lock.locked():
+            time.sleep(5)
+        print("app closed; stopping")
+        server.shutdown()
+
+    threading.Thread(target=watchdog, daemon=True).start()
+    print(f"ridelog at {url}")
+    subprocess.run(["open", url])
+    server.serve_forever()
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("import", help="add new .fit rides")
+    p = sub.add_parser("open", help="sync, then open the app (stops when you close it)")
+    p.set_defaults(fn=cmd_open)
+    p = sub.add_parser("import", help="add .fit files")
     p.add_argument("paths", nargs="*")
     p.set_defaults(fn=cmd_import)
     p = sub.add_parser("sync", help="download new rides from Garmin Connect and import them")
@@ -534,9 +605,6 @@ def main():
     p.set_defaults(fn=cmd_sync)
     p = sub.add_parser("rebuild-segments", help="recompute segments from the database")
     p.set_defaults(fn=cmd_rebuild)
-    p = sub.add_parser("serve", help="run the app locally")
-    p.add_argument("--port", type=int, default=8000)
-    p.set_defaults(fn=cmd_serve)
     args = ap.parse_args()
     args.fn(args)
 

@@ -46,3 +46,6 @@ td.title { white-space: normal; min-width: 200px; }
 .muted { color: var(--muted); }
 .legend-note { font-size: 12px; color: var(--muted); margin-top: 6px; }
 code { font-size: 12px; background: var(--bg); padding: 2px 5px; border-radius: 4px; }
+#banner { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 2000; background: var(--text); color: var(--bg);
+  padding: 8px 16px; border-radius: 8px; box-shadow: 0 4px 16px #0003; max-width: 90vw; }
+#banner.ok { background: #2b8a3e; color: #fff; } #banner.error { background: #c92a2a; color: #fff; }

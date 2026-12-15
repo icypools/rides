@@ -46,25 +46,52 @@ function q(sql, params = []) {
 const q1 = (sql, p) => q(sql, p)[0];
 
 // ------------------------------------------------------------ loading
-async function load() {
-  const SQL = await initSqlJs({ locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}` });
+let SQL;
+async function fetchDb(label) {
   const res = await fetch("rides.sqlite", { cache: "no-cache" });
   if (!res.ok) throw new Error(`Could not load rides.sqlite (HTTP ${res.status})`);
   const total = +res.headers.get("content-length") || 0;
   const reader = res.body.getReader();
   const parts = []; let got = 0;
-  const label = document.getElementById("loading");
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     parts.push(value); got += value.length;
-    label.textContent = `Loading rides… ${(got / 1e6).toFixed(0)}${total ? " / " + (total / 1e6).toFixed(0) : ""} MB`;
+    if (label) label.textContent = `Loading rides… ${(got / 1e6).toFixed(0)}${total ? " / " + (total / 1e6).toFixed(0) : ""} MB`;
   }
   const buf = new Uint8Array(got); let o = 0;
   for (const p of parts) { buf.set(p, o); o += p.length; }
-  db = new SQL.Database(buf);
+  return new SQL.Database(buf);
+}
+
+const banner = document.getElementById("banner");
+function say(text, kind = "") { banner.textContent = text; banner.className = kind; banner.hidden = !text; }
+
+// When opened through the Rides app, check Garmin for new rides and keep the app alive.
+async function syncWithGarmin() {
+  try { if (!(await fetch("api/ping")).ok) return; } catch { return; }  // plain static hosting: nothing to do
+  setInterval(() => fetch("api/ping").catch(() => {}), 20000);
+  window.addEventListener("pagehide", () => navigator.sendBeacon("api/bye"));
+  say("Checking Garmin for new rides…");
+  try {
+    const r = await (await fetch("api/sync", { method: "POST" })).json();
+    if (r.error) return say(r.error, "error");
+    if (!r.added) { say("Up to date with Garmin."); return setTimeout(() => say(""), 4000); }
+    db = await fetchDb();
+    route();
+    say(`Added ${r.added} new ride${r.added > 1 ? "s" : ""} from Garmin.`, "ok");
+    setTimeout(() => say(""), 8000);
+  } catch (e) {
+    say("Could not reach the Rides app to sync: " + e.message, "error");
+  }
+}
+
+async function load() {
+  SQL = await initSqlJs({ locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}` });
+  db = await fetchDb(document.getElementById("loading"));
   window.addEventListener("hashchange", route);
   route();
+  syncWithGarmin();
 }
 
 function clear() {
@@ -95,7 +122,7 @@ function lineChart(el, datasets, opts = {}) {
     data: { labels: opts.labels, datasets },
     options: {
       animation: false, responsive: true, maintainAspectRatio: false, parsing: opts.parsing ?? true,
-      interaction: { mode: "index", intersect: false },
+      interaction: { mode: "index", intersect: false }, onHover: opts.onHover,
       plugins: { legend: { display: datasets.length > 1, labels: { boxWidth: 12 } }, tooltip: opts.tooltip || {},
                  decimation: { enabled: !!opts.decimate, algorithm: "lttb", samples: 800 } },
       elements: { point: { radius: opts.points ? 3 : 0 }, line: { borderWidth: 1.5 } },
@@ -151,9 +178,31 @@ function ridesPage() {
 }
 
 // ------------------------------------------------------------ one ride
-function drawMap(el, lines, indoor) {
-  map = L.map(el, { zoomSnap: 0.25, scrollWheelZoom: false });
-  if (!indoor) {
+const roadCache = {};
+// Zwift has no public georeferenced map, so draw each world from every ride you have
+// done there: the roads you have ridden, in white, under the current route.
+function worldRoads(world) {
+  if (roadCache[world]) return roadCache[world];
+  const rows = q(`SELECT r.activity_id a, r.lat_e6 la, r.lon_e6 lo FROM records r JOIN activities a ON a.id = r.activity_id
+                  WHERE a.world = ? AND r.lat_e6 IS NOT NULL AND r.t % 4 = 0 ORDER BY r.activity_id, r.t`, [world]);
+  const lines = []; let cur = [], prev;
+  for (const r of rows) {
+    const p = [r.la / 1e6, r.lo / 1e6];
+    // new line on a new ride or a jump of more than ~300 m (teleports between route sections)
+    if (prev && (r.a !== prev.a || Math.abs(r.la - prev.la) + Math.abs(r.lo - prev.lo) > 3000)) { if (cur.length > 1) lines.push(cur); cur = []; }
+    cur.push(p); prev = r;
+  }
+  if (cur.length > 1) lines.push(cur);
+  return (roadCache[world] = lines);
+}
+
+function drawMap(el, lines, world) {
+  const indoor = world && world !== "outdoor";
+  map = L.map(el, { zoomSnap: 0.25, scrollWheelZoom: false, preferCanvas: true });
+  if (indoor) {
+    el.style.background = "#cfd8c9";
+    L.polyline(worldRoads(world), { color: "#fff", weight: 5, opacity: 1, interactive: false }).addTo(map);
+  } else {
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
       { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }).addTo(map);
   }
@@ -194,7 +243,7 @@ function ridePage(id) {
       ${a.avg_temp != null ? stat(fmt.temp(a.avg_temp), "Avg temp") : ""}
       ${a.calories ? stat(fmt.int(a.calories), "Calories") : ""}
     </div>
-    ${hasGps ? `<div id="map" class="map"></div>${a.indoor ? '<div class="legend-note">Zwift route in virtual coordinates (no base map).</div>' : ""}` : ""}
+    ${hasGps ? `<div id="map" class="map"></div>${a.indoor ? '<div class="legend-note">White roads are every route you have ridden in this Zwift world.</div>' : ""}` : ""}
     <h2>Ride data</h2>
     <div class="panel"><div class="chart tall"><canvas id="c-ride"></canvas></div>
       <div class="legend-note">Click legend items to show or hide a line.</div></div>
@@ -216,8 +265,21 @@ function ridePage(id) {
 
   if (hasGps) {
     const pts = recs.filter(r => r.lat_e6 != null).map(r => [r.lat_e6 / 1e6, r.lon_e6 / 1e6]);
-    drawMap(document.getElementById("map"), [{ pts, color: css("--accent") }], a.indoor);
+    drawMap(document.getElementById("map"), [{ pts, color: css("--accent") }], a.indoor ? a.world : "outdoor");
   }
+  // Hovering the chart puts a dot on the map at the same moment of the ride.
+  const gpsRecs = recs.filter(r => r.lat_e6 != null);
+  let dot;
+  const showAt = t => {
+    if (!map || !gpsRecs.length) return;
+    let lo = 0, hi = gpsRecs.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (gpsRecs[mid].t < t) lo = mid + 1; else hi = mid; }
+    if (lo > 0 && t - gpsRecs[lo - 1].t < gpsRecs[lo].t - t) lo--;
+    const ll = [gpsRecs[lo].lat_e6 / 1e6, gpsRecs[lo].lon_e6 / 1e6];
+    if (!dot) dot = L.circleMarker(ll, { radius: 7, color: "#fff", weight: 2, fillColor: css("--power"), fillOpacity: 1 }).addTo(map);
+    else dot.setLatLng(ll);
+  };
+  const hideDot = () => { if (dot) { dot.remove(); dot = null; } };
   const ds = [];
   const series = (key, scale, label, color, axis, hidden) => {
     if (!recs.some(r => r[key] != null && r[key] !== 0)) return;
@@ -231,13 +293,15 @@ function ridePage(id) {
   series("alt_dm", imperial ? 0.328084 : 0.1, `Elevation (${fmt.elevU()})`, css("--alt"), "y2");
   if (ds.length) {
     const alt = ds.find(d => d.yAxisID === "y2");
-    if (alt) { alt.fill = "origin"; alt.backgroundColor = css("--alt") + "33"; alt.borderWidth = 1; alt.order = 10; }
+    if (alt) { alt.spanGaps = true; alt.fill = "origin"; alt.backgroundColor = css("--alt") + "33"; alt.borderWidth = 1; alt.order = 10; }
     lineChart(document.getElementById("c-ride"), ds, {
       parsing: false, decimate: true,
       x: { type: "linear", ticks: { callback: v => fmt.dur(v), maxTicksLimit: 10 }, min: 0, max: recs.at(-1).t },
       scales: { y2: { position: "right", grid: { display: false } } },
       tooltip: { callbacks: { title: it => fmt.dur(it[0].parsed.x) } },
+      onHover: (evt, _els, chart) => showAt(chart.scales.x.getValueForPixel(evt.x)),
     });
+    document.getElementById("c-ride").addEventListener("mouseleave", hideDot);
   }
   if (bests.length) {
     const allTime = Object.fromEntries(q("SELECT duration_s, max(watts) w FROM power_bests GROUP BY duration_s").map(r => [r.duration_s, r.w]));
@@ -400,7 +464,7 @@ function segmentPage(id) {
     <p class="legend-note">To give this segment a name, add it to <code>segments.json</code> with
       <code>"world": "${esc(s.world)}", "start": [${s.start_lat.toFixed(6)}, ${s.start_lon.toFixed(6)}], "end": [${s.end_lat.toFixed(6)}, ${s.end_lon.toFixed(6)}]</code>
       and run <code>./ride.py rebuild-segments</code>.</p>`;
-  drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5 }], s.world !== "outdoor");
+  drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5 }], s.world);
   const chron = [...efforts].reverse();
   lineChart(document.getElementById("c-seg"), [{ label: "Time", data: chron.map(e => ({ x: e.start_ts * 1000, y: e.elapsed_s })),
       borderColor: css("--accent"), backgroundColor: css("--accent"), showLine: false }],

@@ -8,47 +8,40 @@ SQLite file, and a static web page that reads it in the browser.
 ```bash
 ~/.pyenv/versions/3.11.13/bin/python -m venv .venv
 .venv/bin/pip install -r requirements.txt
+./make-app.sh        # builds ~/Applications/Rides.app
 ```
+
+Save a Garmin Personal API key (create one at
+<https://connect.garmin.com/app/settings/personalApiToken>) to
+`~/.config/garmin/connect-personal-api-key` (`chmod 600`). Keys last at most a year;
+Garmin emails about a week before expiry, then save the new key the same way.
 
 ## Everyday use
 
-```bash
-.venv/bin/python ride.py sync     # pull new rides from Garmin Connect, import, recompute segments
-.venv/bin/python ride.py serve    # open http://localhost:8000
-```
+Click **Rides** (in ~/Applications, or drag it to the Dock). It opens your rides in the
+browser right away, checks Garmin for new ones in the background, and adds them. Nothing
+keeps running: the app stops a couple of minutes after you close the tab.
+Log: `~/Library/Logs/Rides.log`.
 
-Zwift rides reach Garmin Connect through the Zwift→Garmin link, so `sync` picks up both.
+Zwift rides reach Garmin Connect through the Zwift→Garmin link, so they come in too.
 A ride that arrives twice (same start time and distance) is imported once.
 
-### Garmin API key
+## Where the data is
 
-`sync` uses Garmin's Personal API. Create a key at
-<https://connect.garmin.com/app/settings/personalApiToken> and save it:
+Everything lives in `~/Documents/Rides` (override with `RIDELOG_DATA`), never in this folder:
 
-```bash
-mkdir -p ~/.config/garmin && pbpaste > ~/.config/garmin/connect-personal-api-key && chmod 600 ~/.config/garmin/connect-personal-api-key
-```
-
-Keys last at most one year (you pick 30 days to 1 year). Garmin emails about a week
-before it expires; make a new one and save it the same way. Each `sync` swaps the key
-for a 24-hour access token, so nothing else needs refreshing.
+* `fit/` – original .fit files, the source of truth (`garmin/` and `zwift/` from the
+  Dec 2026 export, `garmin-api/` for rides synced since)
+* `rides.sqlite` – the database, rebuildable from `fit/` at any time (delete it, run `import`)
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `ride.py sync [--since YYYY-MM-DD]` | Download new activities from Garmin as original .fit files into `$RIDELOG_FIT_DIR/garmin-api/`, then import them |
+| `ride.py open` | What the Rides app runs: serve the app on localhost, sync on open, stop after the tab closes |
+| `ride.py sync [--since YYYY-MM-DD]` | Download new activities from Garmin as original .fit files into `fit/garmin-api/`, then import them |
 | `ride.py import [folder or .fit ...]` | Import .fit files; files already imported (same SHA-256) are skipped |
 | `ride.py rebuild-segments` | Recompute segments and efforts from the database only |
-| `ride.py serve` | Serve the app and `rides.sqlite` on localhost |
-
-Original .fit files are the source of truth; `data/rides.sqlite` can always be rebuilt
-from them (delete it and run `import`). They live in `data/raw/` unless
-`RIDELOG_FIT_DIR` points elsewhere, for example iCloud Drive:
-
-```bash
-export RIDELOG_FIT_DIR=~/Library/Mobile\ Documents/com~apple~CloudDocs/Rides
-```
 
 ## Database
 
