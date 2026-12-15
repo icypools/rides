@@ -471,7 +471,19 @@ def zwift_map(slug):
             data = r.read()
         ZWIFT_MAPS.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
+        shrink_map(path)
     return path
+
+
+def shrink_map(path, max_pixels=12_000_000):
+    """Some world maps are 50 million pixels (Watopia is 8192 x 6144). Redrawing one that big under
+    the hover dot made the charts lag, so keep at most about 12 million pixels."""
+    import subprocess
+    out = subprocess.run(["sips", "-g", "pixelWidth", "-g", "pixelHeight", str(path)], capture_output=True, text=True).stdout
+    w, h = (int(x) for x in re.findall(r"pixel(?:Width|Height): (\d+)", out))
+    if w * h > max_pixels:
+        scale = (max_pixels / (w * h)) ** 0.5
+        subprocess.run(["sips", "--resampleHeightWidth", str(round(h * scale)), str(round(w * scale)), str(path)], capture_output=True, check=True)
 
 
 def place_lookup():
