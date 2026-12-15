@@ -50,6 +50,15 @@ A ride that arrives twice (same start time and distance) is imported once.
   The live database stays out of iCloud because syncing a database while it is being
   written can corrupt it.
 
+## Importing an archive of old rides
+
+A ride-tracking service's bulk export has each
+activity's original file as `.fit.gz`. In Dec 2026 the export was checked against Rides: rides
+already here (same file, or a Garmin/Zwift/Peloton ride starting within 10 minutes) were
+skipped, and older rides were added to `~/Documents/Rides`
+as `<date>_<id>.fit`, with their original names. Rides recorded by someone else were
+left out (recorded by someone else).
+
 ## Peloton
 
 `ride.py import-peloton ~/Downloads/<name>_workouts.csv` adds cycling classes from
