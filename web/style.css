@@ -98,3 +98,5 @@ thead th[data-dir="desc"]::after { content: " ▼"; font-size: 0.75em; }
 .dir-start { display: block; width: 14px; height: 14px; box-sizing: border-box; border-radius: 50%; background: #2f9e44; border: 3px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
 .dir-finish { display: block; width: 16px; height: 16px; box-sizing: border-box; border-radius: 3px; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.35);
   background: conic-gradient(#000 25%, #fff 0 50%, #000 0 75%, #fff 0) 0 0 / 6px 6px; }
+.chip-clear { border: 1px solid var(--line); background: none; color: var(--muted); border-radius: 999px; padding: 3px 10px; font-size: 13px; cursor: pointer; }
+.chip-clear:hover { color: var(--text); background: var(--line); }

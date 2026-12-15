@@ -739,9 +739,11 @@ function placePicker(id, { saved = [], radius = 5, home, count, noun, onChange }
     list.hidden = false;
   };
   const drawChips = () => {
-    chips.innerHTML = picker.places.map((p, i) => `<label class="chip"><input type="checkbox" checked data-i="${i}" ${p.loading ? "disabled" : ""}> ${p.kind === "road" ? "On " : ""}${esc(p.label.split(",").slice(0, 2).join(","))}${p.loading ? " (loading…)" : ""}</label>`).join(" ");
+    chips.innerHTML = picker.places.map((p, i) => `<label class="chip"><input type="checkbox" checked data-i="${i}" ${p.loading ? "disabled" : ""}> ${p.kind === "road" ? "On " : ""}${esc(p.label.split(",").slice(0, 2).join(","))}${p.loading ? " (loading…)" : ""}</label>`).join(" ") +
+      (picker.places.length > 1 ? ` <button class="chip-clear" type="button">Unselect all</button>` : "");
   };
   const changed = () => { drawChips(); if (!list.hidden) drawList(); onChange(); };
+  chips.onclick = e => { if (e.target.closest(".chip-clear")) { picker.places = []; changed(); } };
   chips.onchange = e => { const i = e.target.dataset.i; if (i != null) toggle(picker.places[+i]); };
   $("-radius").oninput = changed;
   const suggest = async () => {
