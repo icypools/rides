@@ -1,5 +1,5 @@
 {
- "_help": "Named segments. Each needs a name and start/end [lat, lon]; world is 'outdoor' or a Zwift world (watopia, france, ...). An auto-detected segment within 150 m of a named one is replaced by it. Run `./ride.py rebuild-segments` after editing.",
+ "_help": "Named segments. Each needs a name and start/end [lat, lon]; world is 'outdoor' or a Zwift world (watopia, france, ...). An auto-detected segment within 150 m of a named one is replaced by it. Run `./ride.py rebuild-segments` after editing. Entries marked source zwift-data are Zwift's own KOM climbs, start and end from the zwift-data package (MIT).",
  "segments": [
   {
    "name": "Alpe du Zwift",
@@ -321,6 +321,651 @@
     166.890228
    ],
    "radius_m": 30
+  },
+  {
+   "name": "Montmartre KOM",
+   "kind": "climb",
+   "world": "paris",
+   "start": [
+    48.884273,
+    2.330553
+   ],
+   "end": [
+    48.886762,
+    2.340807
+   ],
+   "source": "zwift-data",
+   "length_m": 1230
+  },
+  {
+   "name": "Epic KOM",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.662143,
+    166.968831
+   ],
+   "end": [
+    -11.677667,
+    166.96087
+   ],
+   "source": "zwift-data",
+   "length_m": 9434
+  },
+  {
+   "name": "Epic KOM (reverse)",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.658944,
+    166.954154
+   ],
+   "end": [
+    -11.677728,
+    166.960838
+   ],
+   "source": "zwift-data",
+   "length_m": 6185
+  },
+  {
+   "name": "Titans Grove KOM",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.653313,
+    166.978197
+   ],
+   "end": [
+    -11.649797,
+    166.976448
+   ],
+   "source": "zwift-data",
+   "length_m": 2628
+  },
+  {
+   "name": "Titans Grove KOM (reverse)",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.647389,
+    166.974292
+   ],
+   "end": [
+    -11.649807,
+    166.976502
+   ],
+   "source": "zwift-data",
+   "length_m": 911
+  },
+  {
+   "name": "Volcano KOM",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.645233,
+    166.93688
+   ],
+   "end": [
+    -11.642506,
+    166.938833
+   ],
+   "source": "zwift-data",
+   "length_m": 3750
+  },
+  {
+   "name": "Zwift KOM",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.637937,
+    166.955827
+   ],
+   "end": [
+    -11.640456,
+    166.957855
+   ],
+   "source": "zwift-data",
+   "length_m": 900
+  },
+  {
+   "name": "Zwift KOM (reverse)",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.642289,
+    166.951804
+   ],
+   "end": [
+    -11.640485,
+    166.95793
+   ],
+   "source": "zwift-data",
+   "length_m": 2496
+  },
+  {
+   "name": "Bologna TT",
+   "kind": "climb",
+   "world": "bologna",
+   "start": [
+    44.495157,
+    11.341121
+   ],
+   "end": [
+    44.478831,
+    11.294906
+   ],
+   "source": "zwift-data",
+   "length_m": 8030
+  },
+  {
+   "name": "New York KOM",
+   "kind": "climb",
+   "world": "new-york",
+   "start": [
+    40.770296,
+    -73.975528
+   ],
+   "end": [
+    40.765398,
+    -73.978838
+   ],
+   "source": "zwift-data",
+   "length_m": 1368
+  },
+  {
+   "name": "New York KOM (reverse)",
+   "kind": "climb",
+   "world": "new-york",
+   "start": [
+    40.767345,
+    -73.97525
+   ],
+   "end": [
+    40.765353,
+    -73.978897
+   ],
+   "source": "zwift-data",
+   "length_m": 1144
+  },
+  {
+   "name": "23rd St.",
+   "kind": "climb",
+   "world": "richmond",
+   "start": [
+    37.530174,
+    -77.423004
+   ],
+   "end": [
+    37.532049,
+    -77.421121
+   ],
+   "source": "zwift-data",
+   "length_m": 269
+  },
+  {
+   "name": "23rd St. (reverse)",
+   "kind": "climb",
+   "world": "richmond",
+   "start": [
+    37.533838,
+    -77.429232
+   ],
+   "end": [
+    37.532121,
+    -77.421169
+   ],
+   "source": "zwift-data",
+   "length_m": 1107
+  },
+  {
+   "name": "Richmond KOM",
+   "kind": "climb",
+   "world": "richmond",
+   "start": [
+    37.524445,
+    -77.418482
+   ],
+   "end": [
+    37.52736,
+    -77.417935
+   ],
+   "source": "zwift-data",
+   "length_m": 632
+  },
+  {
+   "name": "Richmond KOM (reverse)",
+   "kind": "climb",
+   "world": "richmond",
+   "start": [
+    37.529125,
+    -77.42148
+   ],
+   "end": [
+    37.527317,
+    -77.417881
+   ],
+   "source": "zwift-data",
+   "length_m": 687
+  },
+  {
+   "name": "Fox Hill",
+   "kind": "climb",
+   "world": "london",
+   "start": [
+    51.495345,
+    -0.075137
+   ],
+   "end": [
+    51.489224,
+    -0.099552
+   ],
+   "source": "zwift-data",
+   "length_m": 2413
+  },
+  {
+   "name": "Box Hill",
+   "kind": "climb",
+   "world": "london",
+   "start": [
+    51.49653,
+    -0.11016
+   ],
+   "end": [
+    51.489372,
+    -0.099615
+   ],
+   "source": "zwift-data",
+   "length_m": 2981
+  },
+  {
+   "name": "Leith Hill",
+   "kind": "climb",
+   "world": "london",
+   "start": [
+    51.477165,
+    -0.113342
+   ],
+   "end": [
+    51.475856,
+    -0.08866
+   ],
+   "source": "zwift-data",
+   "length_m": 1949
+  },
+  {
+   "name": "Keith Hill",
+   "kind": "climb",
+   "world": "london",
+   "start": [
+    51.49586,
+    -0.069123
+   ],
+   "end": [
+    51.475807,
+    -0.088604
+   ],
+   "source": "zwift-data",
+   "length_m": 4204
+  },
+  {
+   "name": "Aqueduc KOM",
+   "kind": "climb",
+   "world": "france",
+   "start": [
+    -21.706281,
+    166.18421
+   ],
+   "end": [
+    -21.703561,
+    166.183265
+   ],
+   "source": "zwift-data",
+   "length_m": 422
+  },
+  {
+   "name": "Aqueduc KOM (reverse)",
+   "kind": "climb",
+   "world": "france",
+   "start": [
+    -21.703904,
+    166.180336
+   ],
+   "end": [
+    -21.7036,
+    166.183212
+   ],
+   "source": "zwift-data",
+   "length_m": 410
+  },
+  {
+   "name": "Petit KOM",
+   "kind": "climb",
+   "world": "france",
+   "start": [
+    -21.72086,
+    166.192267
+   ],
+   "end": [
+    -21.723271,
+    166.201912
+   ],
+   "source": "zwift-data",
+   "length_m": 2678
+  },
+  {
+   "name": "Ventoux KOM",
+   "kind": "climb",
+   "world": "france",
+   "start": [
+    -21.731648,
+    166.196312
+   ],
+   "end": [
+    -21.656139,
+    166.205678
+   ],
+   "source": "zwift-data",
+   "length_m": 19138
+  },
+  {
+   "name": "Innsbruck KOM",
+   "kind": "climb",
+   "world": "innsbruck",
+   "start": [
+    47.253705,
+    11.418531
+   ],
+   "end": [
+    47.216261,
+    11.420456
+   ],
+   "source": "zwift-data",
+   "length_m": 7448
+  },
+  {
+   "name": "Innsbruck KOM (reverse)",
+   "kind": "climb",
+   "world": "innsbruck",
+   "start": [
+    47.253111,
+    11.411625
+   ],
+   "end": [
+    47.216239,
+    11.420543
+   ],
+   "source": "zwift-data",
+   "length_m": 5744
+  },
+  {
+   "name": "Yorkshire KOM",
+   "kind": "climb",
+   "world": "yorkshire",
+   "start": [
+    53.991671,
+    -1.572467
+   ],
+   "end": [
+    53.986001,
+    -1.559382
+   ],
+   "source": "zwift-data",
+   "length_m": 1204
+  },
+  {
+   "name": "Yorkshire KOM (reverse)",
+   "kind": "climb",
+   "world": "yorkshire",
+   "start": [
+    53.992969,
+    -1.54761
+   ],
+   "end": [
+    53.985958,
+    -1.559466
+   ],
+   "source": "zwift-data",
+   "length_m": 1162
+  },
+  {
+   "name": "Prime",
+   "kind": "climb",
+   "world": "crit-city",
+   "start": [
+    -10.385279,
+    165.800922
+   ],
+   "end": [
+    -10.386003,
+    165.799645
+   ],
+   "source": "zwift-data",
+   "length_m": 201
+  },
+  {
+   "name": "Castle KOM",
+   "kind": "climb",
+   "world": "makuri-islands",
+   "start": [
+    -10.758845,
+    165.839696
+   ],
+   "end": [
+    -10.759053,
+    165.846756
+   ],
+   "source": "zwift-data",
+   "length_m": 2661
+  },
+  {
+   "name": "Temple KOM from Fishing Village Side",
+   "kind": "climb",
+   "world": "makuri-islands",
+   "start": [
+    -10.748786,
+    165.85448
+   ],
+   "end": [
+    -10.760984,
+    165.855703
+   ],
+   "source": "zwift-data",
+   "length_m": 2506
+  },
+  {
+   "name": "Temple KOM from Castle Side",
+   "kind": "climb",
+   "world": "makuri-islands",
+   "start": [
+    -10.757149,
+    165.85094
+   ],
+   "end": [
+    -10.760955,
+    165.855671
+   ],
+   "source": "zwift-data",
+   "length_m": 1888
+  },
+  {
+   "name": "Rooftop KOM",
+   "kind": "climb",
+   "world": "makuri-islands",
+   "start": [
+    -10.789421,
+    165.847903
+   ],
+   "end": [
+    -10.788466,
+    165.8452
+   ],
+   "source": "zwift-data",
+   "length_m": 1861
+  },
+  {
+   "name": "Sgurr Summit South",
+   "kind": "climb",
+   "world": "scotland",
+   "start": [
+    55.640135,
+    -5.237725
+   ],
+   "end": [
+    55.641562,
+    -5.22882
+   ],
+   "source": "zwift-data",
+   "length_m": 989
+  },
+  {
+   "name": "Sgurr Summit North",
+   "kind": "climb",
+   "world": "scotland",
+   "start": [
+    55.643247,
+    -5.2242
+   ],
+   "end": [
+    55.641514,
+    -5.228735
+   ],
+   "source": "zwift-data",
+   "length_m": 1565
+  },
+  {
+   "name": "The Clyde Kicker",
+   "kind": "climb",
+   "world": "scotland",
+   "start": [
+    55.640693,
+    -5.220472
+   ],
+   "end": [
+    55.640742,
+    -5.215705
+   ],
+   "source": "zwift-data",
+   "length_m": 301
+  },
+  {
+   "name": "Itza KOM",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.702984,
+    166.941837
+   ],
+   "end": [
+    -11.705619,
+    166.963402
+   ],
+   "source": "zwift-data",
+   "length_m": 3752
+  },
+  {
+   "name": "Mayan Mountainside KOM",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.703737,
+    166.931977
+   ],
+   "end": [
+    -11.704528,
+    166.940979
+   ],
+   "source": "zwift-data",
+   "length_m": 1992
+  },
+  {
+   "name": "The Grade KOM",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.716906,
+    166.966782
+   ],
+   "end": [
+    -11.694607,
+    166.966771
+   ],
+   "source": "zwift-data",
+   "length_m": 3537
+  },
+  {
+   "name": "Radio Tower KOM",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.676601,
+    166.95733
+   ],
+   "end": [
+    -11.674085,
+    166.95086
+   ],
+   "source": "zwift-data",
+   "length_m": 1105
+  },
+  {
+   "name": "Jarvis KOM",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.649696,
+    166.926001
+   ],
+   "end": [
+    -11.659858,
+    166.928608
+   ],
+   "source": "zwift-data",
+   "length_m": 1811
+  },
+  {
+   "name": "Jarvis KOM (reverse)",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.652115,
+    166.934177
+   ],
+   "end": [
+    -11.659807,
+    166.928651
+   ],
+   "source": "zwift-data",
+   "length_m": 1300
+  },
+  {
+   "name": "The Hill KOM",
+   "kind": "climb",
+   "world": "new-york",
+   "start": [
+    40.665902,
+    -73.966484
+   ],
+   "end": [
+    40.66971,
+    -73.9687
+   ],
+   "source": "zwift-data",
+   "length_m": 521
+  },
+  {
+   "name": "Brooklyn Bridge KOM",
+   "kind": "climb",
+   "world": "new-york",
+   "start": [
+    40.719532,
+    -73.999524
+   ],
+   "end": [
+    40.705427,
+    -73.995945
+   ],
+   "source": "zwift-data",
+   "length_m": 2003
   }
  ],
  "_alpe_bends": "Bend points were found automatically from your fastest Alpe ascent (the 21 sharpest turns, numbered 21 at the bottom to 1 at the top)."

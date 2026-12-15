@@ -8,7 +8,7 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
-header { display: flex; align-items: center; gap: 24px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1000; }
+header { display: flex; align-items: center; gap: 24px; padding: 12px 24px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 1100; }
 .brand { font-weight: 700; font-size: 17px; color: var(--accent); text-decoration: none; }
 nav { display: flex; gap: 16px; flex: 1; }
 nav a { color: var(--muted); text-decoration: none; padding: 4px 0; border-bottom: 2px solid transparent; }
@@ -60,7 +60,8 @@ code { font-size: 12px; background: var(--bg); padding: 2px 5px; border-radius: 
 @media (max-width: 700px) { #cats { display: none; } }
 .ride-view { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 16px; margin-top: 16px; align-items: start; }
 .ride-view.nomap { grid-template-columns: 1fr; }
-.ride-map { position: sticky; top: 64px; }
+.ride-map { position: sticky; top: calc(var(--hdr, 52px) + 12px); }
+.map { position: relative; z-index: 0; }  /* keeps Leaflet's controls under the sticky header */
 .ride-map .map { height: calc(100vh - 100px); max-height: 640px; min-height: 360px; }
 .ride-view .mini-chart { height: 80px; } .ride-view .mini-chart.last { height: 100px; }
 @media (max-width: 900px) { .ride-view { grid-template-columns: 1fr; } .ride-map { position: static; } .ride-map .map { height: 320px; min-height: 0; } }
@@ -71,3 +72,6 @@ code { font-size: 12px; background: var(--bg); padding: 2px 5px; border-radius: 
 thead th { position: sticky; top: var(--hdr, 52px); z-index: 5; background: var(--panel); box-shadow: inset 0 -1px 0 var(--line); }
 thead th:first-child { border-top-left-radius: 10px; } thead th:last-child { border-top-right-radius: 10px; }
 @media (min-width: 900px) { .scroll { overflow: visible; } }
+thead th { cursor: pointer; user-select: none; }
+thead th[data-dir="asc"]::after { content: " ▲"; font-size: 0.75em; }
+thead th[data-dir="desc"]::after { content: " ▼"; font-size: 0.75em; }

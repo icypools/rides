@@ -544,7 +544,7 @@ function segmentsPage() {
   const worlds = q("SELECT DISTINCT world FROM segments ORDER BY world = 'outdoor' DESC, world").map(r => r.world);
   app.innerHTML = `
     <h1>Segments</h1>
-    <div class="sub">Climbs and sprints found on routes you have ridden more than once, plus named segments from <code>segments.json</code>.</div>
+    <div class="sub">Zwift's own KOM climbs and every Climb Portal climb you have ridden, plus climbs and sprints found on routes you have ridden more than once. Click a column header to sort.</div>
     <div class="toolbar">
       <select id="s-world">${worlds.map(w => `<option value="${esc(w)}">${w === "outdoor" ? "Outdoor" : "Zwift: " + esc(w.replace(/-/g, " "))}</option>`).join("")}</select>
       <select id="s-kind"><option value="">Climbs and sprints</option><option value="climb">Climbs</option><option value="sprint">Sprints</option></select>
@@ -615,3 +615,50 @@ function segmentPage(id) {
 }
 
 load().catch(e => { app.innerHTML = `<p class="loading">${esc(e.message)}</p>`; console.error(e); });
+
+// ------------------------------------------------------------ sortable tables
+// Click any column header: ascending, then descending, then back to the table's own order.
+// Works on every table; when a table's rows are redrawn (filters) the chosen sort is kept.
+function cellKey(td) {
+  const t = (td?.innerText || "").trim();
+  if (!t || t === "–" || t === "-") return null;
+  if (/^\d+:\d{2}(:\d{2})?$/.test(t)) return t.split(":").reduce((a, x) => a * 60 + +x, 0);
+  if (/^[A-Z][a-z]{2} \d{1,2}, \d{4}/.test(t)) return Date.parse(t.replace(/ at .*/, "").replace(/ ·.*/, ""));
+  const n = t.replace(/^PR\s+/, "").match(/^[-+]?[\d,]*\.?\d+/);
+  if (n) return parseFloat(n[0].replace(/,/g, ""));
+  return t.toLowerCase();
+}
+function applySort(table) {
+  const tbody = table.tBodies[0], th = table.querySelector("thead th[data-dir]");
+  if (!tbody) return;
+  const rows = [...tbody.rows];
+  rows.forEach((r, i) => { if (r.dataset.i === undefined) r.dataset.i = i; });
+  let order;
+  if (!th) order = rows.sort((a, b) => a.dataset.i - b.dataset.i);
+  else {
+    const col = th.cellIndex, dir = th.dataset.dir === "asc" ? 1 : -1;
+    const keyed = rows.map(r => [r, cellKey(r.cells[col])]);
+    const numeric = keyed.every(([, k]) => k === null || typeof k === "number");
+    order = keyed.sort(([ra, a], [rb, b]) => {
+      if (a === null || b === null) return (a === null) - (b === null) || ra.dataset.i - rb.dataset.i;  // blanks last
+      if (!numeric) { a = String(a); b = String(b); }
+      return (numeric ? a - b : a.localeCompare(b)) * dir || ra.dataset.i - rb.dataset.i;
+    }).map(([r]) => r);
+  }
+  tbody.append(...order);
+}
+document.addEventListener("click", e => {
+  const th = e.target.closest("thead th");
+  if (!th) return;
+  const table = th.closest("table"), was = th.dataset.dir;
+  table.querySelectorAll("thead th[data-dir]").forEach(h => delete h.dataset.dir);
+  if (!was) th.dataset.dir = "asc"; else if (was === "asc") th.dataset.dir = "desc";
+  applySort(table);
+});
+new MutationObserver(muts => {
+  for (const m of muts) {
+    const table = m.target.closest?.("table");
+    if (table && table.querySelector("thead th[data-dir]") && [...(table.tBodies[0]?.rows || [])].some(r => r.dataset.i === undefined))
+      applySort(table);
+  }
+}).observe(document.getElementById("app"), { childList: true, subtree: true });

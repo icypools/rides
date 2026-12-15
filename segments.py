@@ -3,6 +3,7 @@ from segments.json. Everything here is recomputed from the records table, so
 `ride.py rebuild-segments` can be run at any time.
 """
 import json
+import re
 import math
 from pathlib import Path
 
@@ -194,6 +195,48 @@ def polyline_of(tr, i0, i1, step_m=40):
     return out
 
 
+def overlap(a, b):
+    """Shared length of two segments (same direction) as a fraction of the longer one."""
+    R = 30 if a["world"] != "outdoor" else 50
+    pa, pb = np.array(a["polyline"]), np.array(b["polyline"])
+    if len(pa) < 2 or len(pb) < 2:
+        return 0.0
+    def near(p, q):   # for each point of p: index of the closest point of q, if within R
+        idx = []
+        for la, lo in p:
+            dq = dist_vec(q[:, 0], q[:, 1], la, lo)
+            k = int(np.argmin(dq))
+            idx.append(k if dq[k] < R else -1)
+        return np.array(idx)
+    ia = near(pa, pb)
+    hit = ia >= 0
+    if hit.sum() < 2 or (np.diff(ia[hit]) > 0).mean() < 0.5:   # not shared, or ridden the other way
+        return 0.0
+    shared = hit.mean() * a["distance_m"]
+    return shared / max(a["distance_m"], b["distance_m"])
+
+
+def part_of_named(seg, named):
+    """An auto segment that is a piece of a named climb is called after it, e.g. "Ventoux KOM, top 10.0 km".
+    Returns (name, the named climb's name) or None."""
+    if seg["kind"] != "climb":
+        return None
+    for o in named:
+        if o["world"] != seg["world"] or o["distance_m"] <= seg["distance_m"]:
+            continue
+        if overlap(seg, o) * o["distance_m"] / seg["distance_m"] < 0.9:
+            continue
+        km = f"{seg['distance_m'] / 1000:.1f} km"
+        if dist_m(*seg["end"], *o["end"]) < 300:
+            where = f"top {km}" if seg["kind"] == "climb" else f"last {km}"
+        elif dist_m(*seg["start"], *o["start"]) < 300:
+            where = f"first {km}"
+        else:
+            where = f"middle {km}"
+        return f"{o['name']}, {where}", o["name"]
+    return None
+
+
 def classify(detected, grade):
     """Label by what the road actually does: never call a downhill a climb."""
     if grade is None:
@@ -242,6 +285,7 @@ def place_name(seg, efforts, titles, lookup):
         for e in efforts:
             t = titles.get(e["activity_id"]) or ""
             t = re.sub(r"\s+in\s+[A-Z][\w ]*$", "", t).strip()   # "Road to Sky in Watopia" -> "Road to Sky"
+            t = re.sub(r"\s+at \d+% Elevation$", "", t)            # "Climb Portal: X at 100% Elevation" -> "Climb Portal: X"
             if t and not re.match(r"^(Zwift|Workout|Zone|Endurance|SST|\d)", t):
                 routes[t] += 1
         on = f" on {routes.most_common(1)[0][0]}" if routes else ""
@@ -267,9 +311,11 @@ def load_named():
 
 
 def resolve_named(spec, tracks):
-    """Find the shortest pass from start to end in any ride to use as the segment's route."""
+    """Find the shortest pass from start to end in any ride (or, with length_m, the one closest to
+    that length) to use as the segment's route."""
     s, e = spec["start"], spec["end"]
     r = spec.get("radius_m", 40)
+    want = spec.get("length_m")   # known length: pick the pass that matches it
     best = None
     for tr in tracks:
         if spec.get("world") and tr.world != spec["world"]:
@@ -277,17 +323,51 @@ def resolve_named(spec, tracks):
         ds = dist_vec(tr.lat, tr.lon, *s)
         de = dist_vec(tr.lat, tr.lon, *e)
         for i0 in np.nonzero(ds < r)[0][::5]:
-            after = np.nonzero(de[i0:] < r)[0]
+            after = i0 + np.nonzero(de[i0:] < r)[0]
+            after = after[tr.d[after] - tr.d[i0] >= (0.8 * want if want else 100)]
             if not len(after):
                 continue
-            i1 = i0 + int(after[0])
+            i1 = int(after[0])
             L = tr.d[i1] - tr.d[i0]
-            if L > 100 and (best is None or L < best[0]):
-                best = (L, tr, int(i0), i1)
+            if want and not 0.8 * want <= L <= 1.25 * want:
+                continue
+            score = abs(L - want) if want else L
+            if L > 100 and (best is None or score < best[0]):
+                best = (score, tr, int(i0), i1)
     if not best:
         return None
     _, tr, i0, i1 = best
     return seg_from(tr, i0, i1, spec.get("kind", "custom"), "named", spec["name"])
+
+
+PORTAL_RE = re.compile(r"^Climb Portal: (.+?) at (\d+)% Elevation")
+
+
+def portal_climbs(tracks, titles):
+    """Every Zwift Climb Portal climb you have ridden, from the ride's title ("Climb Portal: Mt Fuji at
+    100% Elevation in France"), as a named segment from the bottom of the climb to its highest point.
+    Ridden once is enough."""
+    found = {}
+    for tr in tracks:
+        m = PORTAL_RE.match(titles.get(tr.aid) or "")
+        if not m or tr.world == "outdoor" or np.all(np.isnan(tr.alt)):
+            continue
+        climb, pct = m[1].strip(), int(m[2])
+        found.setdefault((climb, pct, tr.world), tr)
+    worlds = {}
+    for climb, pct, world in found:
+        worlds.setdefault((climb, pct), set()).add(world)
+    segs = []
+    for (climb, pct, world), tr in sorted(found.items()):
+        i1 = int(np.nanargmax(tr.alt))
+        i0 = int(np.nanargmin(tr.alt[:i1 + 1]))
+        if tr.d[i1] - tr.d[i0] < 500:
+            continue
+        name = climb + (f" at {pct}%" if pct != 100 else "") + " · Climb Portal"
+        if len(worlds[(climb, pct)]) > 1:
+            name += ", " + world.replace("-", " ").title()
+        segs.append(seg_from(tr, i0, i1, "climb", "named", name))
+    return segs
 
 
 # ---------------------------------------------------------------- matching
@@ -368,6 +448,8 @@ def rebuild(con, lookup=lambda lat, lon: None):
             segs.append(seg)
         else:
             print(f"segments: named segment not found in any ride: {spec['name']}")
+    taken = {seg["name"] for seg in segs}
+    segs += [seg for seg in portal_climbs(tracks, titles) if seg["name"] not in taken]
     named = list(segs)
 
     for cl in sorted(clusters, key=len, reverse=True):
@@ -378,6 +460,15 @@ def rebuild(con, lookup=lambda lat, lon: None):
                and dist_m(*o["start"], *seg["start"]) < (150 if o in named else dup_r)
                and dist_m(*o["end"], *seg["end"]) < (150 if o in named else dup_r) for o in segs):
             continue
+        # The same climb found in two lengths (e.g. from two routes): keep the named one, or the most ridden.
+        if any(o["world"] == seg["world"] and (o["kind"] == seg["kind"] or (o in named and seg["kind"] == "climb"))
+               and overlap(o, seg) >= 0.75 for o in segs):
+            continue
+        # A named climb with a bit of lead-in road is still that climb.
+        if seg["kind"] == "climb" and any(
+                o["world"] == seg["world"] and o["kind"] == "climb" and o["distance_m"] >= 0.5 * seg["distance_m"]
+                and overlap(o, seg) * seg["distance_m"] / o["distance_m"] >= 0.85 for o in named):
+            continue
         segs.append(seg)
 
     by_world = {}
@@ -386,12 +477,19 @@ def rebuild(con, lookup=lambda lat, lon: None):
     con.execute("DELETE FROM segment_efforts")
     con.execute("DELETE FROM segments")
     total = 0
+    ridden = {}
     for seg in segs:
         efforts = [e for tr in by_world.get(seg["world"], []) for e in match(seg, tr)]
         if seg["origin"] == "auto" and len({e["activity_id"] for e in efforts}) < MIN_RIDES:
             continue
+        rides = {e["activity_id"] for e in efforts}
+        ridden[seg["name"]] = rides
         if seg["origin"] == "auto":
-            seg["name"] = place_name(seg, efforts, titles, lookup) or seg["name"]
+            part = part_of_named(seg, named)
+            # A piece of a named climb only earns its own row if some ride did the piece but not the whole.
+            if part and rides <= ridden.get(part[1], set()):
+                continue
+            seg["name"] = (part and part[0]) or place_name(seg, efforts, titles, lookup) or seg["name"]
         sid = con.execute(
             "INSERT INTO segments (name, kind, origin, world, start_lat, start_lon, end_lat, end_lon, "
             "distance_m, elev_gain_m, avg_grade, polyline, effort_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",

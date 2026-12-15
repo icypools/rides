@@ -94,3 +94,10 @@ Computed at import (and by `rebuild-segments`):
   (starts and ends within 80 m). Zwift worlds are handled the same way in their virtual coordinates.
 * **Named segments** live in `segments.json` (name, world, start and end coordinates).
   Each segment page in the app shows the snippet to name it.
+  It includes Zwift's own KOM climbs (start, end and length taken from the MIT-licensed
+  [zwift-data](https://github.com/andipaetzold/zwift-data) package) and the Alpe du Zwift bends.
+* **Climb Portal climbs** come from ride titles ("Climb Portal: Mt Fuji at 100% Elevation"):
+  bottom of the climb to its highest point, a segment even if ridden once.
+* **Overlaps**: an auto climb that is mostly a named climb (or the same climb found on another
+  route) is dropped. A piece of a named climb stays only if some ride did the piece but not the
+  whole climb, and is named after it ("Ventoux KOM, middle 10.2 km").
