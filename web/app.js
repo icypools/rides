@@ -338,6 +338,8 @@ function hoverDot(ll, color) {
     icon: L.divIcon({ className: "hover-dot", html: `<span style="background:${color}"></span>`, iconSize: [16, 16], iconAnchor: [8, 8] }) });
 }
 
+const RIDE_BLUE = "#1c4fd8";   // outdoor ride lines; segments and selections are orange against it
+
 function drawMap(el, lines, world) {
   const indoor = world && world !== "outdoor";
   map = L.map(el, { zoomSnap: 0.25, scrollWheelZoom: false, preferCanvas: true });
@@ -356,7 +358,7 @@ function drawMap(el, lines, world) {
     L.polyline(worldRoads(world), { color: "#fff", weight: 5, opacity: 1, interactive: false }).addTo(map);
   } else {
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-      { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }).addTo(map);
+      { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors", className: "muted-tiles" }).addTo(map);   // grey, like the Trends map
   }
   let bounds;
   for (const { pts, color, weight, arrows } of lines) {
@@ -429,7 +431,7 @@ function ridePage(id) {
       ${a.calories ? stat(fmt.int(a.calories), "Calories") : ""}
     </div>
     <div class="ride-view${hasGps ? "" : " nomap"}">
-      ${hasGps ? `<div class="ride-map"><div id="map" class="map"></div>${a.category === "zwift" ? '<div class="legend-note">White roads are every route you have ridden in this Zwift world.</div>' : ""}</div>` : ""}
+      ${hasGps ? `<div class="ride-map"><div id="map" class="map"></div></div>` : ""}
       <div class="ride-side">
       <div class="panel" id="ride-charts"><div class="readout" id="readout">Hover a chart to see that moment on every chart and on the map.</div></div>
     ${bests.length ? `<h2>Best power</h2><div class="panel"><div class="chart"><canvas id="c-bests"></canvas></div></div>` : ""}
@@ -454,7 +456,7 @@ function ridePage(id) {
 
   if (hasGps) {
     const pts = recs.filter(r => r.lat_e6 != null).map(r => [r.lat_e6 / 1e6, r.lon_e6 / 1e6]);
-    drawMap(document.getElementById("map"), [{ pts, color: css("--accent") }], a.indoor ? a.world : "outdoor");
+    drawMap(document.getElementById("map"), [{ pts, color: a.indoor ? css("--accent") : RIDE_BLUE }], a.indoor ? a.world : "outdoor");
   }
   // Hovering the chart puts a dot on the map at the same moment of the ride.
   const gpsRecs = recs.filter(r => r.lat_e6 != null);
@@ -465,7 +467,7 @@ function ridePage(id) {
     while (lo < hi) { const mid = (lo + hi) >> 1; if (gpsRecs[mid].t < t) lo = mid + 1; else hi = mid; }
     if (lo > 0 && t - gpsRecs[lo - 1].t < gpsRecs[lo].t - t) lo--;
     const ll = [gpsRecs[lo].lat_e6 / 1e6, gpsRecs[lo].lon_e6 / 1e6];
-    if (!dot) dot = hoverDot(ll, css("--power")).addTo(map);
+    if (!dot) dot = hoverDot(ll, a.indoor ? css("--power") : css("--accent")).addTo(map);
     else dot.setLatLng(ll);
   };
   const hideDot = () => { if (dot) { dot.remove(); dot = null; } };
@@ -474,7 +476,7 @@ function ridePage(id) {
     if (bandLine) { bandLine.remove(); bandLine = null; }
     if (t0 == null || !map) return;
     const seg = gpsRecs.filter(r => r.t >= t0 && r.t <= t1).map(r => [r.lat_e6 / 1e6, r.lon_e6 / 1e6]);
-    if (seg.length > 1) bandLine = L.polyline(seg, { color: css("--power"), weight: 6 }).addTo(map);
+    if (seg.length > 1) bandLine = L.polyline(seg, { color: a.indoor ? css("--power") : css("--accent"), weight: 6 }).addTo(map);
   };
   hoverHooks = { show: showAt, hide: hideDot, band: bandOnMap };
   rideCharts(recs, a);
@@ -635,7 +637,7 @@ function lifetimeMap() {
     { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors", className: "muted-tiles" }).addTo(m);
   m.on("click", () => m.scrollWheelZoom.enable());
   m.on("mouseout", () => m.scrollWheelZoom.disable());
-  const group = L.layerGroup().addTo(m), color = "#1c4fd8";   // deep blue: stands out on a grey map
+  const group = L.layerGroup().addTo(m), color = RIDE_BLUE;   // deep blue: stands out on a grey map
   return since => {
     group.clearLayers();
     const where = `a.start_ts >= ${Math.floor(since)} AND ${catSql("a.")}`;
