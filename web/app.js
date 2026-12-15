@@ -152,7 +152,7 @@ function ridesPage() {
 
 // ------------------------------------------------------------ one ride
 function drawMap(el, lines, indoor) {
-  map = L.map(el, { zoomSnap: 0.25 });
+  map = L.map(el, { zoomSnap: 0.25, scrollWheelZoom: false });
   if (!indoor) {
     L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
       { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }).addTo(map);
@@ -211,7 +211,8 @@ function ridePage(id) {
       ${laps.map(l => `<tr><td>${l.idx + 1}</td><td class="num">${fmt.dur(l.timer_s)}</td><td class="num">${fmt.dist(l.distance_m)} ${fmt.distU()}</td>
         <td class="num">${fmt.speed(l.avg_speed)}</td><td class="num">${fmt.int(l.avg_power)}</td><td class="num">${fmt.int(l.max_power)}</td>
         <td class="num">${fmt.int(l.avg_hr)}</td><td class="num">${fmt.int(l.avg_cadence)}</td></tr>`).join("")}</tbody></table></div>` : ""}
-    ${devices.length ? `<p class="legend-note">Devices: ${devices.map(d => esc([d.manufacturer, d.product !== "None" ? d.product : "", d.device_type !== "None" ? d.device_type : ""].filter(Boolean).join(" "))).join(" · ")}</p>` : ""}`;
+    ${devices.length ? `<p class="legend-note">Devices: ${[...new Set(devices.map(d => [d.manufacturer, d.product, d.device_type]
+      .filter(v => v && v !== "None" && !/^\d+$/.test(v)).join(" ").replace(/_/g, " ")).filter(Boolean))].map(esc).join(" · ")}</p>` : ""}`;
 
   if (hasGps) {
     const pts = recs.filter(r => r.lat_e6 != null).map(r => [r.lat_e6 / 1e6, r.lon_e6 / 1e6]);

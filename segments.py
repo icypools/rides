@@ -22,6 +22,7 @@ SPRINT_MAX_GRADE = 1.5  # %
 SPRINT_SPEEDUP = 1.25  # sprint avg speed vs ride avg moving speed
 CLUSTER_R = 80         # m: candidate starts/ends this close are the same segment
 MIN_RIDES = 2          # a route must repeat to become a segment
+MIN_SPRINT_RIDES = 3   # ... and a sprint must have been the ride's sprint at least this often
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS segments (
@@ -179,7 +180,8 @@ def cluster(cands):
                 break
         else:
             clusters.append([c])
-    return [cl for cl in clusters if len({c["aid"] for c in cl}) >= MIN_RIDES]
+    need = lambda cl: MIN_SPRINT_RIDES if cl[0]["kind"] == "sprint" else MIN_RIDES
+    return [cl for cl in clusters if len({c["aid"] for c in cl}) >= need(cl)]
 
 
 def polyline_of(tr, i0, i1, step_m=40):
