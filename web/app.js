@@ -546,15 +546,16 @@ function segmentsPage() {
     <h1>Segments</h1>
     <div class="sub">Zwift's own KOM climbs and every Climb Portal climb you have ridden, plus climbs and sprints found on routes you have ridden more than once. Click a column header to sort.</div>
     <div class="toolbar">
-      <select id="s-world">${worlds.map(w => `<option value="${esc(w)}">${w === "outdoor" ? "Outdoor" : "Zwift: " + esc(w.replace(/-/g, " "))}</option>`).join("")}</select>
-      <select id="s-kind"><option value="">Climbs and sprints</option><option value="climb">Climbs</option><option value="sprint">Sprints</option></select>
+      <select id="s-world">${worlds.map(w => `<option value="${esc(w)}">${w === "outdoor" ? "Outdoor" : "Zwift: " + esc(w.replace(/-/g, " "))}</option>`).join("")}
+        ${q1("SELECT 1 x FROM segments WHERE name LIKE '%Climb Portal%'") ? '<option value="portal">Zwift: Climb Portal</option>' : ""}</select>
+      <select id="s-kind"><option value="">All types</option><option value="climb">Climbs</option><option value="descent">Descents</option><option value="sprint">Sprints</option></select>
       <input id="s-text" type="search" placeholder="Search segments" size="22">
       <span class="count" id="s-count"></span>
     </div>
     <div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Distance</th><th class="num">Grade</th>
       <th class="num">Efforts</th><th class="num">Best</th><th class="num">Last ridden</th></tr></thead><tbody id="s-rows"></tbody></table></div>`;
   const saved = JSON.parse(sessionStorage.getItem("segFilter") || "{}");
-  if (saved.world && worlds.includes(saved.world)) document.getElementById("s-world").value = saved.world;
+  if (saved.world && (worlds.includes(saved.world) || saved.world === "portal")) document.getElementById("s-world").value = saved.world;
   if (saved.kind) document.getElementById("s-kind").value = saved.kind;
   if (saved.text) document.getElementById("s-text").value = saved.text;
   const render = () => {
@@ -564,14 +565,16 @@ function segmentsPage() {
     // A search looks through every world; the world menu applies when the box is empty.
     document.getElementById("s-world").disabled = !!text;
     const where = [], p = [];
-    if (text) { where.push("s.name LIKE ?"); p.push(`%${text}%`); } else { where.push("s.world = ?"); p.push(world); }
+    if (text) { where.push("s.name LIKE ?"); p.push(`%${text}%`); }
+    else if (world === "portal") where.push("s.name LIKE '%Climb Portal%'");
+    else { where.push("s.world = ?"); p.push(world); }
     if (kind) { where.push("(s.kind = ? OR s.kind = 'custom')"); p.push(kind); }
     const rows = q(`SELECT s.*, min(e.elapsed_s) best, max(a.start_ts) last FROM segments s
         JOIN segment_efforts e ON e.segment_id = s.id JOIN activities a ON a.id = e.activity_id
         WHERE ${where.join(" AND ")} GROUP BY s.id
         ORDER BY s.origin = 'named' DESC, s.effort_count DESC, s.id`, p);
     document.getElementById("s-count").textContent = `${rows.length.toLocaleString()} segment${rows.length === 1 ? "" : "s"}`;
-    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}${text ? ` <span class="muted">· ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}</span>` : ""}</td>
+    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}${text || world === "portal" ? ` <span class="muted">· ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}</span>` : ""}</td>
       <td><span class="badge ${s.kind}">${s.kind}</span></td><td class="num">${fmt.dist(s.distance_m)} ${fmt.distU()}</td>
       <td class="num">${s.avg_grade == null ? "–" : s.avg_grade.toFixed(1) + "%"}</td><td class="num">${s.effort_count}</td>
       <td class="num">${fmt.dur(s.best)}</td><td class="num">${fmt.date(s.last)}</td></tr>`).join("");
@@ -601,7 +604,7 @@ function segmentPage(id) {
       <div class="stat"><b>${best ? fmt.dur(best.elapsed_s) : "–"}</b><span>Best time</span></div>
     </div>
     <div id="map" class="map"></div>
-    ${s.kind === "climb" && best ? `<h2>Elevation profile</h2>
+    ${(s.kind === "climb" || s.kind === "descent") && best ? `<h2>Elevation profile</h2>
     <div class="panel"><div class="readout" id="p-readout">Hover the profile or the route on the map to see the gradient there.</div>
       <div class="chart profile"><canvas id="c-prof"></canvas></div>
       <div class="grade-key">${GRADE_BANDS.map(([g, c], i) => `<span><i style="background:${c}"></i>${!i ? "under " + g + "%" : g === Infinity ? GRADE_BANDS[i - 1][0] + "%+" : GRADE_BANDS[i - 1][0] + "–" + g + "%"}</span>`).join("")}</div></div>` : ""}
@@ -613,12 +616,12 @@ function segmentPage(id) {
       ${efforts.map(e => `<tr data-id="${e.activity_id}"><td>${fmt.date(e.start_ts)}</td><td class="title">${esc(e.title)}</td>
         <td class="num">${fmt.dur(e.elapsed_s)}</td><td class="num">${fmt.speed(e.avg_speed)} ${fmt.speedU()}</td>
         <td class="num">${fmt.int(e.avg_power)}</td><td class="num">${fmt.int(e.avg_hr)}</td><td class="num">${fmt.int(e.avg_cadence)}</td>
-        <td class="num">${e.rank === 1 ? '<span class="badge pr">PR</span>' : e.rank}</td></tr>`).join("")}</tbody></table></div>
+        <td class="num" data-sort="${e.rank}">${e.rank === 1 ? '<span class="badge pr">PR</span>' : e.rank}</td></tr>`).join("")}</tbody></table></div>
     <p class="legend-note">To give this segment a name, add it to <code>${s.world === "outdoor" ? "~/Library/Application Support/Ridelog/my-segments.json" : "segments.json"}</code> with
       <code>"world": "${esc(s.world)}", "start": [${s.start_lat.toFixed(6)}, ${s.start_lon.toFixed(6)}], "end": [${s.end_lat.toFixed(6)}, ${s.end_lon.toFixed(6)}]</code>
       and run <code>./ride.py rebuild-segments</code>.</p>`;
   drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5 }], s.world);
-  if (s.kind === "climb" && best) climbProfile(s, best);
+  if ((s.kind === "climb" || s.kind === "descent") && best) climbProfile(s, best);
   const chron = [...efforts].reverse();
   lineChart(document.getElementById("c-seg"), [{ label: "Time", data: chron.map(e => ({ x: e.start_ts * 1000, y: e.elapsed_s })),
       borderColor: css("--accent"), backgroundColor: css("--accent"), showLine: false }],
@@ -628,9 +631,9 @@ function segmentPage(id) {
   document.getElementById("e-rows").onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/ride/" + tr.dataset.id; };
 }
 
-// Gradient colours for climb profiles: [upper bound %, colour].
+// Gradient colours for climb and descent profiles: [upper bound of |grade| %, colour].
 const GRADE_BANDS = [[3, "#8cc084"], [6, "#e6c34a"], [9, "#ec8f3a"], [12, "#d9472f"], [Infinity, "#8e1f2a"]];
-const gradeColor = g => (GRADE_BANDS.find(([b]) => g < b) || GRADE_BANDS[GRADE_BANDS.length - 1])[1];
+const gradeColor = g => (GRADE_BANDS.find(([b]) => Math.abs(g) < b) || GRADE_BANDS[GRADE_BANDS.length - 1])[1];
 
 // Elevation profile of a climb (from its fastest effort), coloured by gradient. Hovering the
 // profile or the route on the map shows distance, elevation and the gradient at that spot.
@@ -671,7 +674,7 @@ function climbProfile(s, best) {
       segment: { borderColor: x => gradeColor(pts[x.p1DataIndex].bg), backgroundColor: x => gradeColor(pts[x.p1DataIndex].bg) + "aa" } }] },
     options: { animation: false, responsive: true, maintainAspectRatio: false, parsing: false,
       plugins: { legend: { display: false }, tooltip: { enabled: false } }, events: [],
-      scales: { x: { type: "linear", min: 0, max: pts[pts.length - 1].x, ticks: { callback: v => v.toFixed(1) + " " + fmt.distU(), maxTicksLimit: 8 } },
+      scales: { x: { type: "linear", min: 0, max: pts[pts.length - 1].x, ticks: { callback: v => v.toFixed(pts[pts.length - 1].x < 1 ? 2 : 1) + " " + fmt.distU(), maxTicksLimit: 8 } },
                 y: { min: Math.floor(Math.min(...pts.map(p => p.y))), grace: "5%", ticks: { callback: v => Math.round(v).toLocaleString() + " " + fmt.elevU(), maxTicksLimit: 6 } } } },
     plugins: [cross],
   });
@@ -703,6 +706,7 @@ load().catch(e => { app.innerHTML = `<p class="loading">${esc(e.message)}</p>`; 
 // Click any column header: ascending, then descending, then back to the table's own order.
 // Works on every table; when a table's rows are redrawn (filters) the chosen sort is kept.
 function cellKey(td) {
+  if (td?.dataset.sort !== undefined) return td.dataset.sort === "" ? null : +td.dataset.sort;
   const t = (td?.innerText || "").trim();
   if (!t || t === "–" || t === "-") return null;
   if (/^\d+:\d{2}(:\d{2})?$/.test(t)) return t.split(":").reduce((a, x) => a * 60 + +x, 0);
@@ -721,7 +725,10 @@ function applySort(table) {
   else {
     const col = th.cellIndex, dir = th.dataset.dir === "asc" ? 1 : -1;
     const keyed = rows.map(r => [r, cellKey(r.cells[col])]);
-    const numeric = keyed.every(([, k]) => k === null || typeof k === "number");
+    // A column is numeric when its values are mostly numbers; stray words (a badge, "n/a") sort last.
+    const vals = keyed.filter(([, k]) => k !== null);
+    const numeric = vals.length > 0 && vals.filter(([, k]) => typeof k === "number").length >= 0.8 * vals.length;
+    if (numeric) keyed.forEach(kv => { if (typeof kv[1] !== "number") kv[1] = null; });
     order = keyed.sort(([ra, a], [rb, b]) => {
       if (a === null || b === null) return (a === null) - (b === null) || ra.dataset.i - rb.dataset.i;  // blanks last
       if (!numeric) { a = String(a); b = String(b); }

@@ -90,6 +90,9 @@ Computed at import (and by `rebuild-segments`):
   road actually does (climb ≥ 2%, descent ≤ −1%, otherwise flat or sprint).
 * **Names** come from OpenStreetMap (road and town of each end, looked up once and cached in
   `places.json`); Zwift segments are named after the route you usually ride them on.
+* **Kicks**: short steep pitches (200 m–1.2 km, 6%+ average, 15 m+ gain) are climbs too, so a
+  long climb gets one segment from where it first kicks up to the top plus one per steep section.
+  Flat road at either end of a climb is trimmed off.
 * A climb or sprint becomes a segment once it shows up on two or more rides
   (starts and ends within 80 m). Zwift worlds are handled the same way in their virtual coordinates.
 * **Named segments** live in `segments.json` (name, world, start and end coordinates).
@@ -98,7 +101,8 @@ Computed at import (and by `rebuild-segments`):
   It includes Zwift's own KOM climbs (start, end and length taken from the MIT-licensed
   [zwift-data](https://github.com/andipaetzold/zwift-data) package) and the Alpe du Zwift bends.
 * **Your own named segments** (real roads) go in `~/Library/Application Support/Ridelog/my-segments.json`,
-  same format, so no real places end up in the repo.
+  same format, so no real places end up in the repo. `"via": [lat, lon]` forces the route through a
+  point; `{"hide": true, "start": …, "end": …}` removes an auto segment.
 * **Climb Portal climbs** come from ride titles ("Climb Portal: Mt Fuji at 100% Elevation"):
   bottom of the climb to its highest point, a segment even if ridden once.
 * **Overlaps**: an auto climb that is mostly a named climb (or the same climb found on another

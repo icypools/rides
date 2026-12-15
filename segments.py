@@ -19,6 +19,11 @@ GRID_M = 25            # resample step along the route for climb detection
 CLIMB_MIN_GAIN = 30    # m
 CLIMB_MIN_LEN = 400    # m
 CLIMB_MIN_GRADE = 3.0  # %
+KICK_MIN_LEN = 200     # m: short steep pitches ("kicks") are climbs too
+KICK_MAX_LEN = 1200    # m
+KICK_MIN_GAIN = 15     # m
+KICK_MIN_GRADE = 6.0   # % average
+KICK_EDGE_GRADE = 4.0  # % over 100 m: where a kick starts and ends
 SPRINT_LEN = 400       # m
 SPRINT_MAX_GRADE = 1.5  # %
 SPRINT_SPEEDUP = 1.25  # sprint avg speed vs ride avg moving speed
@@ -126,12 +131,53 @@ def detect_climbs(tr, sign=1):
         gain = alt[peak] - alt[i0]
         tol = min(25.0, max(10.0, 0.15 * gain))
         if alt[peak] - alt[j] > tol or j == len(alt) - 1:
-            length = (peak - i0) * GRID_M
-            if gain >= CLIMB_MIN_GAIN and length >= CLIMB_MIN_LEN and 100 * gain / length >= CLIMB_MIN_GRADE:
-                out.append(("climb" if sign > 0 else "descent", grid[i0], grid[peak]))
+            a, b = trim_flat(alt, i0, peak)
+            length, gain = (b - a) * GRID_M, alt[b] - alt[a]
+            if length and gain >= CLIMB_MIN_GAIN and length >= CLIMB_MIN_LEN and 100 * gain / length >= CLIMB_MIN_GRADE:
+                out.append(("climb" if sign > 0 else "descent", grid[a], grid[b]))
             i0 = peak = j
         elif alt[j] < alt[i0]:
             i0 = peak = j
+    return out
+
+
+def trim_flat(alt, a, b, w=4, grade=2.0):
+    """Drop flat road at either end of a climb: start where it kicks up, stop where it levels off
+    (judged over w grid steps, i.e. 100 m)."""
+    rise = grade / 100 * w * GRID_M
+    while b - a > w and alt[a + w] - alt[a] < rise:
+        a += 1
+    while b - a > w and alt[b] - alt[b - w] < rise:
+        b -= 1
+    return a, b
+
+
+def detect_kicks(tr):
+    """Short steep pitches (a few hundred metres at 6%+) that are too small to count as climbs."""
+    ok = ~np.isnan(tr.alt)
+    if ok.sum() < 20 or tr.d[-1] < KICK_MIN_LEN:
+        return []
+    grid = np.arange(0, tr.d[-1], GRID_M)
+    alt = np.interp(grid, tr.d[ok], tr.alt[ok])
+    alt = np.convolve(np.pad(alt, (1, 1), mode="edge"), np.ones(3) / 3, mode="valid")
+    w = 4   # 100 m
+    steep = np.zeros(len(alt), bool)
+    g = (alt[w:] - alt[:-w]) / (w * GRID_M) * 100
+    for i in np.nonzero(g >= KICK_EDGE_GRADE)[0]:
+        steep[i:i + w + 1] = True
+    out, i = [], 0
+    while i < len(steep):
+        if not steep[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < len(steep) and steep[j + 1]:
+            j += 1
+        a, b = trim_flat(alt, i, j, grade=KICK_EDGE_GRADE)
+        length, gain = (b - a) * GRID_M, alt[b] - alt[a]
+        if KICK_MIN_LEN <= length <= KICK_MAX_LEN and gain >= KICK_MIN_GAIN and 100 * gain / length >= KICK_MIN_GRADE:
+            out.append(("climb", grid[a], grid[b]))
+        i = j + 1
     return out
 
 
@@ -323,6 +369,7 @@ def resolve_named(spec, tracks):
     s, e = spec["start"], spec["end"]
     r = spec.get("radius_m", 40)
     want = spec.get("length_m")   # known length: pick the pass that matches it
+    via = spec.get("via")         # a point the route must go through
     best = None
     for tr in tracks:
         if spec.get("world") and tr.world != spec["world"]:
@@ -337,6 +384,8 @@ def resolve_named(spec, tracks):
             i1 = int(after[0])
             L = tr.d[i1] - tr.d[i0]
             if want and not 0.8 * want <= L <= 1.25 * want:
+                continue
+            if via and dist_vec(tr.lat[i0:i1 + 1], tr.lon[i0:i1 + 1], *via).min() > r:   # must pass this point
                 continue
             score = abs(L - want) if want else L
             if L > 100 and (best is None or score < best[0]):
@@ -442,14 +491,18 @@ def rebuild(con, lookup=lambda lat, lon: None):
 
     cands = []
     for tr in tracks:
-        for kind, d0, d1 in detect_climbs(tr) + detect_climbs(tr, -1) + detect_sprint(tr):
+        for kind, d0, d1 in detect_climbs(tr) + detect_climbs(tr, -1) + detect_kicks(tr) + detect_sprint(tr):
             c = candidate(tr, kind, d0, d1)
             if c:
                 cands.append(c)
     clusters = cluster(cands)
 
     segs = []
-    for spec in load_named():
+    specs = load_named()
+    hidden = [h for h in specs if h.get("hide")]   # {"hide": true, start, end}: drop that auto segment
+    for spec in specs:
+        if spec.get("hide"):
+            continue
         seg = resolve_named(spec, tracks)
         if seg:
             segs.append(seg)
@@ -463,6 +516,8 @@ def rebuild(con, lookup=lambda lat, lon: None):
         rep = cl[0]
         seg = seg_from(rep["tr"], rep["i0"], rep["i1"], rep["kind"], "auto")
         dup_r = 250
+        if any(dist_m(*h["start"], *seg["start"]) < 150 and dist_m(*h["end"], *seg["end"]) < 150 for h in hidden):
+            continue
         if any(o["kind"] in (seg["kind"], "custom") and o["world"] == seg["world"]
                and dist_m(*o["start"], *seg["start"]) < (150 if o in named else dup_r)
                and dist_m(*o["end"], *seg["end"]) < (150 if o in named else dup_r) for o in segs):
