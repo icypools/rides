@@ -312,6 +312,8 @@ function ridesPage(from, to) {
 
 // ------------------------------------------------------------ one ride
 const roadCache = {};
+let zwiftWorlds = {};   // slug -> {name, bounds, image}: Zwift's map images (web/zwift-worlds.json)
+fetch("zwift-worlds.json").then(r => r.json()).then(w => { zwiftWorlds = w; }).catch(() => {});
 // Zwift has no public georeferenced map, so draw each world from every ride you have
 // done there: the roads you have ridden, in white, under the current route.
 function worldRoads(world) {
@@ -334,7 +336,12 @@ function drawMap(el, lines, world) {
   map = L.map(el, { zoomSnap: 0.25, scrollWheelZoom: false, preferCanvas: true });
   const hp = map.createPane("hover");   // the hover dot, above start/finish/arrow markers
   hp.style.zIndex = 650; hp.style.pointerEvents = "none";
-  if (indoor) {
+  if (indoor && zwiftWorlds[world]) {
+    // Zwift's own map of the world, placed by its corner coordinates (from the zwift-data project).
+    const w = zwiftWorlds[world];
+    el.style.background = "#cfd8c9";
+    L.imageOverlay(w.image, w.bounds, { attribution: "Map &copy; Zwift" }).addTo(map);
+  } else if (indoor) {
     el.style.background = "#cfd8c9";
     L.polyline(worldRoads(world), { color: "#fff", weight: 5, opacity: 1, interactive: false }).addTo(map);
   } else {
@@ -344,6 +351,7 @@ function drawMap(el, lines, world) {
   let bounds;
   for (const { pts, color, weight, arrows } of lines) {
     if (pts.length < 2) continue;
+    if (indoor) L.polyline(pts, { color: "#fff", weight: (weight || 3) + 4, interactive: false }).addTo(map);   // stands out on Zwift's colourful maps
     const pl = L.polyline(pts, { color, weight: weight || 3 }).addTo(map);
     bounds = bounds ? bounds.extend(pl.getBounds()) : pl.getBounds();
     if (arrows) directionMarks(map, pts, color);
