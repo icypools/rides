@@ -101,3 +101,4 @@ thead th[data-dir="desc"]::after { content: " ▼"; font-size: 0.75em; }
 .chip-clear { border: 1px solid var(--line); background: none; color: var(--muted); border-radius: 999px; padding: 3px 10px; font-size: 13px; cursor: pointer; }
 .chip-clear:hover { color: var(--text); background: var(--line); }
 .life-map { height: 520px; border-radius: 8px; }
+.muted-tiles { filter: grayscale(1) contrast(0.85) brightness(1.05); }

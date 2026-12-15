@@ -616,15 +616,15 @@ function lifetimeMap() {
   const m = L.map(el, { zoomSnap: 0.25, scrollWheelZoom: false, preferCanvas: true });
   charts.push({ destroy: () => m.remove(), canvas: {} });
   L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-    { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }).addTo(m);
+    { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors", className: "muted-tiles" }).addTo(m);
   m.on("click", () => m.scrollWheelZoom.enable());
   m.on("mouseout", () => m.scrollWheelZoom.disable());
-  const group = L.layerGroup().addTo(m), color = css("--accent");
+  const group = L.layerGroup().addTo(m), color = "#1c4fd8";   // deep blue: stands out on a grey map
   return since => {
     group.clearLayers();
     const where = `a.start_ts >= ${Math.floor(since)} AND ${catSql("a.")}`;
     const lines = q(`SELECT l.line FROM route_lines l JOIN activities a ON a.id = l.activity_id WHERE ${where}`).map(r => JSON.parse(r.line));
-    for (const pts of lines) L.polyline(pts, { color, weight: 2, opacity: 0.35, interactive: false }).addTo(group);
+    for (const pts of lines) L.polyline(pts, { color, weight: 2.5, opacity: 0.45, interactive: false }).addTo(group);
     // The ~5 km square the most rides passed through, then about 15 km around it.
     const top = q1(`SELECT CAST(round(c.la * ${CELL} / 0.05) AS INTEGER) x, CAST(round(c.lo * ${CELL} / 0.05) AS INTEGER) y, count(DISTINCT c.activity_id) n
                     FROM route_cells c JOIN activities a ON a.id = c.activity_id WHERE ${where} GROUP BY x, y ORDER BY n DESC LIMIT 1`);
