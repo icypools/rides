@@ -12,6 +12,9 @@ const unitsBtn = document.getElementById("units");
 function setUnitsLabel() { unitsBtn.textContent = imperial ? "mi / ft" : "km / m"; }
 unitsBtn.onclick = () => { imperial = !imperial; localStorage.setItem("units", imperial ? "imperial" : "metric"); setUnitsLabel(); route(); };
 setUnitsLabel();
+const setHeaderHeight = () => document.documentElement.style.setProperty("--hdr", document.querySelector("header").offsetHeight + "px");
+setHeaderHeight();
+window.addEventListener("resize", setHeaderHeight);
 
 const fmt = {
   dist: m => m == null ? "–" : (imperial ? m / 1609.344 : m / 1000).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
