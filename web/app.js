@@ -366,7 +366,7 @@ function greyTiles() {
   return new Grey("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
 }
 
-const RIDE_BLUE = "#1c4fd8";   // outdoor ride lines; segments and selections are orange against it
+const SEG_BLUE = "#1c4fd8";   // segments and selections; ride lines are orange (--accent) on every map
 
 function drawMap(el, lines, world) {
   const indoor = world && world !== "outdoor";
@@ -483,7 +483,7 @@ function ridePage(id) {
 
   if (hasGps) {
     const pts = recs.filter(r => r.lat_e6 != null).map(r => [r.lat_e6 / 1e6, r.lon_e6 / 1e6]);
-    drawMap(document.getElementById("map"), [{ pts, color: a.indoor ? css("--accent") : RIDE_BLUE }], a.indoor ? a.world : "outdoor");
+    drawMap(document.getElementById("map"), [{ pts, color: css("--accent") }], a.indoor ? a.world : "outdoor");
   }
   // Hovering the chart puts a dot on the map at the same moment of the ride.
   const gpsRecs = recs.filter(r => r.lat_e6 != null);
@@ -494,7 +494,7 @@ function ridePage(id) {
     while (lo < hi) { const mid = (lo + hi) >> 1; if (gpsRecs[mid].t < t) lo = mid + 1; else hi = mid; }
     if (lo > 0 && t - gpsRecs[lo - 1].t < gpsRecs[lo].t - t) lo--;
     const ll = [gpsRecs[lo].lat_e6 / 1e6, gpsRecs[lo].lon_e6 / 1e6];
-    if (!dot) dot = hoverDot(ll, a.indoor ? css("--power") : css("--accent")).addTo(map);
+    if (!dot) dot = hoverDot(ll, css("--text")).addTo(map);
     else dot.setLatLng(ll);
   };
   const hideDot = () => { if (dot) { dot.remove(); dot = null; } };
@@ -503,7 +503,7 @@ function ridePage(id) {
     if (bandLine) { bandLine.remove(); bandLine = null; }
     if (t0 == null || !map) return;
     const seg = gpsRecs.filter(r => r.t >= t0 && r.t <= t1).map(r => [r.lat_e6 / 1e6, r.lon_e6 / 1e6]);
-    if (seg.length > 1) bandLine = L.polyline(seg, { color: a.indoor ? css("--power") : css("--accent"), weight: 6 }).addTo(map);
+    if (seg.length > 1) bandLine = L.polyline(seg, { color: SEG_BLUE, weight: 6 }).addTo(map);
   };
   hoverHooks = { show: showAt, hide: hideDot, band: bandOnMap };
   rideCharts(recs, a);
@@ -663,7 +663,7 @@ function lifetimeMap() {
   greyTiles().addTo(m);
   m.on("click", () => m.scrollWheelZoom.enable());
   m.on("mouseout", () => m.scrollWheelZoom.disable());
-  const group = L.layerGroup().addTo(m), color = RIDE_BLUE;   // deep blue: stands out on a grey map
+  const group = L.layerGroup().addTo(m), color = css("--accent");   // the same orange as every ride line
   return since => {
     group.clearLayers();
     const where = `a.start_ts >= ${Math.floor(since)} AND ${catSql("a.")}`;
@@ -692,14 +692,14 @@ function trendsPage() {
     <h2>Everywhere you've ridden</h2>
     <div class="panel"><div id="life-map" class="life-map"></div>
       <div class="legend-note" id="life-note">Every outdoor ride. Click the map to zoom with the scroll wheel or trackpad.</div></div>
-    <h2>Best power curve</h2>
-    <div class="panel"><div class="chart"><canvas id="c-curve"></canvas></div></div>
     <h2>FTP estimate</h2>
     <div class="panel"><div class="chart"><canvas id="c-ftp"></canvas></div>
       <div class="legend-note">95% of your best 20-minute power in the 90 days before each point. Only rides with power count.</div></div>
     <h2>Best efforts over time</h2>
     <div class="panel"><div class="chart tall"><canvas id="c-bests-time"></canvas></div>
-      <div class="legend-note">Best of each month.</div></div>`;
+      <div class="legend-note">Best of each month.</div></div>
+    <h2>Best power curve</h2>
+    <div class="panel"><div class="chart"><canvas id="c-curve"></canvas></div></div>`;
   const acts = q(`SELECT start_ts, moving_s, distance_m, category FROM activities WHERE ${catSql()} ORDER BY start_ts`);
   if (!acts.length) { app.innerHTML = "<h1>Trends</h1><p class='muted'>No rides selected. Tick a ride type at the top.</p>"; return; }
   const cats = [...new Set(acts.map(r => r.category))];
@@ -973,7 +973,7 @@ function segmentPage(id) {
     <p class="legend-note">To give this segment a name, add it to <code>${s.world === "outdoor" ? "~/Library/Application Support/Ridelog/my-segments.json" : "segments.json"}</code> with
       <code>"world": "${esc(s.world)}", "start": [${s.start_lat.toFixed(6)}, ${s.start_lon.toFixed(6)}], "end": [${s.end_lat.toFixed(6)}, ${s.end_lon.toFixed(6)}]</code>
       and run <code>./ride.py rebuild-segments</code>.</p>`;
-  drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5, arrows: true }], s.world);
+  drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: SEG_BLUE, weight: 5, arrows: true }], s.world);
   if ((s.kind === "climb" || s.kind === "descent") && best) climbProfile(s, best);
   const chron = [...efforts].reverse();
   lineChart(document.getElementById("c-seg"), [{ label: "Time", data: chron.map(e => ({ x: e.start_ts * 1000, y: e.elapsed_s })),
@@ -1011,7 +1011,19 @@ function climbProfile(s, best) {
     const at = x => { const j = D.findIndex(v => v >= x); return j < 0 ? A[A.length - 1] : A[j]; };
     return b > a ? 100 * (at(b) - at(a)) / (b - a) : 0;
   };
-  const pts = idx.map(i => ({ x: D[i] * dk, y: A[i] * ak, g: G[i], bg: bandG(D[i]), ll: [recs[i].lat_e6 / 1e6, recs[i].lon_e6 / 1e6] }));
+  // The profile comes from the fastest ride, but the map draws the segment's own line: put the dot on
+  // that line, at the same share of the way along, so it sits exactly on what you see.
+  const line = JSON.parse(s.polyline || "[]"), cum = [0];
+  for (let k = 1; k < line.length; k++) cum.push(cum[k - 1] + km(...line[k - 1], ...line[k]));
+  const along = f => {
+    if (line.length < 2) return null;
+    const t = f * cum[cum.length - 1]; let k = 1;
+    while (k < cum.length - 1 && cum[k] < t) k++;
+    const u = cum[k] > cum[k - 1] ? Math.min(1, Math.max(0, (t - cum[k - 1]) / (cum[k] - cum[k - 1]))) : 0;
+    return [line[k - 1][0] + u * (line[k][0] - line[k - 1][0]), line[k - 1][1] + u * (line[k][1] - line[k - 1][1])];
+  };
+  const pts = idx.map(i => ({ x: D[i] * dk, y: A[i] * ak, g: G[i], bg: bandG(D[i]),
+    ll: along(len ? D[i] / len : 0) || [recs[i].lat_e6 / 1e6, recs[i].lon_e6 / 1e6] }));
   let hover = null, dot = null;
   const readout = document.getElementById("p-readout");
   const cross = { id: "cross", afterDatasetsDraw(c) {
