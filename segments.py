@@ -402,27 +402,24 @@ PORTAL_RE = re.compile(r"^Climb Portal: (.+?) at (\d+)% Elevation")
 def portal_climbs(tracks, titles):
     """Every Zwift Climb Portal climb you have ridden, from the ride's title ("Climb Portal: Mt Fuji at
     100% Elevation in France"), as a named segment from the bottom of the climb to its highest point.
-    Ridden once is enough."""
-    found = {}
+    Ridden once is enough. The portal sits in a different place in each world, so efforts come from
+    the ride titles, not the map: one segment per climb (and per elevation %), whichever world."""
+    rides = {}
     for tr in tracks:
         m = PORTAL_RE.match(titles.get(tr.aid) or "")
         if not m or tr.world == "outdoor" or np.all(np.isnan(tr.alt)):
             continue
-        climb, pct = m[1].strip(), int(m[2])
-        found.setdefault((climb, pct, tr.world), tr)
-    worlds = {}
-    for climb, pct, world in found:
-        worlds.setdefault((climb, pct), set()).add(world)
-    segs = []
-    for (climb, pct, world), tr in sorted(found.items()):
         i1 = int(np.nanargmax(tr.alt))
         i0 = int(np.nanargmin(tr.alt[:i1 + 1]))
-        if tr.d[i1] - tr.d[i0] < 500:
-            continue
-        name = climb + (f" at {pct}%" if pct != 100 else "") + " · Climb Portal"
-        if len(worlds[(climb, pct)]) > 1:
-            name += ", " + world.replace("-", " ").title()
-        segs.append(seg_from(tr, i0, i1, "climb", "named", name))
+        if tr.d[i1] - tr.d[i0] >= 500:
+            rides.setdefault((m[1].strip(), int(m[2])), []).append((tr, i0, i1))
+    segs = []
+    for (climb, pct), done in sorted(rides.items()):
+        tr, i0, i1 = done[0]
+        seg = seg_from(tr, i0, i1, "climb", "named", climb + (f" at {pct}%" if pct != 100 else "") + " · Climb Portal")
+        seg["portal"] = True
+        seg["efforts"] = [effort(t, a, b) for t, a, b in done]
+        segs.append(seg)
     return segs
 
 
@@ -526,6 +523,10 @@ def rebuild(con, lookup=lambda lat, lon: None):
         if any(o["world"] == seg["world"] and (o["kind"] == seg["kind"] or (o in named and seg["kind"] == "climb"))
                and overlap(o, seg) >= 0.75 for o in segs):
             continue
+        # Nothing extra on Climb Portal climbs: each is one segment.
+        if any(o.get("portal") and o["world"] == seg["world"]
+               and overlap(seg, o) * max(o["distance_m"], seg["distance_m"]) >= 0.5 * seg["distance_m"] for o in named):
+            continue
         # A named climb with a bit of lead-in road is still that climb.
         if seg["kind"] == "climb" and any(
                 o["world"] == seg["world"] and o["kind"] == "climb" and o["distance_m"] >= 0.5 * seg["distance_m"]
@@ -541,8 +542,20 @@ def rebuild(con, lookup=lambda lat, lon: None):
     total = 0
     ridden = {}
     for seg in segs:
-        efforts = [e for tr in by_world.get(seg["world"], []) for e in match(seg, tr)]
+        if seg.get("portal"):
+            # Rides titled with this climb, plus any other portal ride that went on to ride it
+            # (but not the same climb at another elevation %, which has its own segment).
+            same = seg["name"].split(" · ")[0].split(" at ")[0]
+            efforts = seg["efforts"] + [e for tr in by_world.get(seg["world"], [])
+                                        if not (PORTAL_RE.match(titles.get(tr.aid) or "") or [None, ""])[1].strip() == same
+                                        for e in match(seg, tr)]
+        else:
+            efforts = [e for tr in by_world.get(seg["world"], []) for e in match(seg, tr)]
         if seg["origin"] == "auto" and len({e["activity_id"] for e in efforts}) < MIN_RIDES:
+            continue
+        # Auto segments only ever ridden inside Climb Portal rides are bits of portal climbs or the
+        # shared road to the portal: the climb's own segment covers that.
+        if seg["origin"] == "auto" and efforts and all(PORTAL_RE.match(titles.get(e["activity_id"]) or "") for e in efforts):
             continue
         rides = {e["activity_id"] for e in efforts}
         ridden[seg["name"]] = rides

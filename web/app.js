@@ -590,7 +590,7 @@ function segmentsPage() {
         WHERE ${where.join(" AND ")} GROUP BY s.id
         ORDER BY s.origin = 'named' DESC, s.effort_count DESC, s.id`, p);
     document.getElementById("s-count").textContent = `${rows.length.toLocaleString()} segment${rows.length === 1 ? "" : "s"}`;
-    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}${text || world === "portal" ? ` <span class="muted">· ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}</span>` : ""}</td>
+    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}${(text || world === "portal") && !s.name.includes("Climb Portal") ? ` <span class="muted">· ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}</span>` : ""}</td>
       <td><span class="badge ${s.kind}">${s.kind}</span></td><td class="num">${fmt.dist(s.distance_m)} ${fmt.distU()}</td>
       <td class="num">${s.avg_grade == null ? "–" : s.avg_grade.toFixed(1) + "%"}</td><td class="num">${s.effort_count}</td>
       <td class="num">${fmt.dur(s.best)}</td><td class="num">${fmt.date(s.last)}</td></tr>`).join("");

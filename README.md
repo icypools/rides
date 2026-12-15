@@ -105,7 +105,8 @@ Computed at import (and by `rebuild-segments`):
   same format, so no real places end up in the repo. `"via": [lat, lon]` forces the route through a
   point; `{"hide": true, "start": …, "end": …}` removes an auto segment.
 * **Climb Portal climbs** come from ride titles ("Climb Portal: Mt Fuji at 100% Elevation"):
-  bottom of the climb to its highest point, a segment even if ridden once.
+  bottom of the climb to its highest point, a segment even if ridden once. One segment per climb
+  whichever world you entered it from (efforts come from the ride titles); no auto segments on them.
 * **Overlaps**: an auto climb that is mostly a named climb (or the same climb found on another
   route) is dropped. A piece of a named climb stays only if some ride did the piece but not the
   whole climb, and is named after it ("Ventoux KOM, middle 10.2 km").
