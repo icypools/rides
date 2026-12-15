@@ -458,7 +458,27 @@ def place_lookup():
     return lookup
 
 
+CELL = 0.005   # degrees: about 550 m north-south, 420 m east-west here
+
+
+def fill_route_cells(con):
+    """Which ~500 m grid squares each outdoor ride passes through, so the Rides page can list rides
+    that go near a place without scanning every GPS point in the browser."""
+    con.execute("CREATE TABLE IF NOT EXISTS route_cells (activity_id INTEGER NOT NULL, la INTEGER NOT NULL, "
+                "lo INTEGER NOT NULL, PRIMARY KEY (activity_id, la, lo)) WITHOUT ROWID")
+    con.execute("DELETE FROM route_cells WHERE activity_id NOT IN (SELECT id FROM activities)")
+    k = CELL * 1e6
+    n = con.execute(f"""INSERT OR IGNORE INTO route_cells
+        SELECT DISTINCT r.activity_id, CAST(round(r.lat_e6 / {k}) AS INTEGER), CAST(round(r.lon_e6 / {k}) AS INTEGER)
+        FROM records r JOIN activities a ON a.id = r.activity_id
+        WHERE a.world = 'outdoor' AND r.lat_e6 IS NOT NULL
+          AND a.id NOT IN (SELECT DISTINCT activity_id FROM route_cells)""").rowcount
+    con.commit()
+    return n
+
+
 def rebuild_segments(con):
+    fill_route_cells(con)
     lookup = place_lookup()
     try:
         segments.rebuild(con, lookup)
