@@ -64,3 +64,6 @@ code { font-size: 12px; background: var(--bg); padding: 2px 5px; border-radius: 
 .ride-map .map { height: calc(100vh - 100px); max-height: 640px; min-height: 360px; }
 .ride-view .mini-chart { height: 80px; } .ride-view .mini-chart.last { height: 100px; }
 @media (max-width: 900px) { .ride-view { grid-template-columns: 1fr; } .ride-map { position: static; } .ride-map .map { height: 320px; min-height: 0; } }
+.ride-side h2:first-of-type { margin-top: 20px; }
+.ride-side td.title { min-width: 140px; }
+.badge.descent { background: #1098ad; } .badge.flat { background: #868e96; }

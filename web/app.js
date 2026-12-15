@@ -260,8 +260,8 @@ function ridePage(id) {
     </div>
     <div class="ride-view${hasGps ? "" : " nomap"}">
       ${hasGps ? `<div class="ride-map"><div id="map" class="map"></div>${a.category === "zwift" ? '<div class="legend-note">White roads are every route you have ridden in this Zwift world.</div>' : ""}</div>` : ""}
+      <div class="ride-side">
       <div class="panel" id="ride-charts"><div class="readout" id="readout">Hover a chart to see that moment on every chart and on the map.</div></div>
-    </div>
     ${bests.length ? `<h2>Best power</h2><div class="panel"><div class="chart"><canvas id="c-bests"></canvas></div></div>` : ""}
     ${efforts.length ? `<h2>Segments</h2><div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Time</th>
       <th class="num">Speed</th><th class="num">Avg W</th><th class="num">HR</th><th class="num">Rank</th></tr></thead><tbody id="efforts">
@@ -276,7 +276,9 @@ function ridePage(id) {
         <td class="num">${fmt.speed(l.avg_speed)} ${fmt.speedU()}</td><td class="num">${fmt.int(l.avg_power)}</td><td class="num">${fmt.int(l.max_power)}</td>
         <td class="num">${fmt.int(l.avg_hr)}</td><td class="num">${fmt.int(l.avg_cadence)}</td></tr>`).join("")}</tbody></table></div>` : ""}
     ${devices.length ? `<p class="legend-note">Devices: ${[...new Set(devices.map(d => [d.manufacturer, d.product, d.device_type]
-      .filter(v => v && v !== "None" && !/^\d+$/.test(v)).join(" ").replace(/_/g, " ")).filter(Boolean))].map(esc).join(" · ")}</p>` : ""}`;
+      .filter(v => v && v !== "None" && !/^\d+$/.test(v)).join(" ").replace(/_/g, " ")).filter(Boolean))].map(esc).join(" · ")}</p>` : ""}
+      </div>
+    </div>`;
 
   if (hasGps) {
     const pts = recs.filter(r => r.lat_e6 != null).map(r => [r.lat_e6 / 1e6, r.lon_e6 / 1e6]);
