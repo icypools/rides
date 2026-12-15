@@ -548,6 +548,7 @@ function segmentsPage() {
     <div class="toolbar">
       <select id="s-world">${worlds.map(w => `<option value="${esc(w)}">${w === "outdoor" ? "Outdoor" : "Zwift: " + esc(w.replace(/-/g, " "))}</option>`).join("")}</select>
       <select id="s-kind"><option value="">Climbs and sprints</option><option value="climb">Climbs</option><option value="sprint">Sprints</option></select>
+      <input id="s-text" type="search" placeholder="Search segments" size="22">
       <span class="count" id="s-count"></span>
     </div>
     <div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Distance</th><th class="num">Grade</th>
@@ -555,21 +556,29 @@ function segmentsPage() {
   const saved = JSON.parse(sessionStorage.getItem("segFilter") || "{}");
   if (saved.world && worlds.includes(saved.world)) document.getElementById("s-world").value = saved.world;
   if (saved.kind) document.getElementById("s-kind").value = saved.kind;
+  if (saved.text) document.getElementById("s-text").value = saved.text;
   const render = () => {
-    const world = document.getElementById("s-world").value, kind = document.getElementById("s-kind").value;
-    sessionStorage.setItem("segFilter", JSON.stringify({ world, kind }));
+    const world = document.getElementById("s-world").value, kind = document.getElementById("s-kind").value,
+      text = document.getElementById("s-text").value.trim();
+    sessionStorage.setItem("segFilter", JSON.stringify({ world, kind, text }));
+    // A search looks through every world; the world menu applies when the box is empty.
+    document.getElementById("s-world").disabled = !!text;
+    const where = [], p = [];
+    if (text) { where.push("s.name LIKE ?"); p.push(`%${text}%`); } else { where.push("s.world = ?"); p.push(world); }
+    if (kind) { where.push("(s.kind = ? OR s.kind = 'custom')"); p.push(kind); }
     const rows = q(`SELECT s.*, min(e.elapsed_s) best, max(a.start_ts) last FROM segments s
         JOIN segment_efforts e ON e.segment_id = s.id JOIN activities a ON a.id = e.activity_id
-        WHERE s.world = ? ${kind ? "AND (s.kind = ? OR s.kind = 'custom')" : ""} GROUP BY s.id
-        ORDER BY s.origin = 'named' DESC, s.effort_count DESC, s.id`, kind ? [world, kind] : [world]);
-    document.getElementById("s-count").textContent = `${rows.length.toLocaleString()} segments`;
-    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}</td>
+        WHERE ${where.join(" AND ")} GROUP BY s.id
+        ORDER BY s.origin = 'named' DESC, s.effort_count DESC, s.id`, p);
+    document.getElementById("s-count").textContent = `${rows.length.toLocaleString()} segment${rows.length === 1 ? "" : "s"}`;
+    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}${text ? ` <span class="muted">· ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}</span>` : ""}</td>
       <td><span class="badge ${s.kind}">${s.kind}</span></td><td class="num">${fmt.dist(s.distance_m)} ${fmt.distU()}</td>
       <td class="num">${s.avg_grade == null ? "–" : s.avg_grade.toFixed(1) + "%"}</td><td class="num">${s.effort_count}</td>
       <td class="num">${fmt.dur(s.best)}</td><td class="num">${fmt.date(s.last)}</td></tr>`).join("");
   };
   document.getElementById("s-world").oninput = render;
   document.getElementById("s-kind").oninput = render;
+  document.getElementById("s-text").oninput = render;
   document.getElementById("s-rows").onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/segment/" + tr.dataset.id; };
   render();
 }
@@ -653,8 +662,8 @@ function climbProfile(s, best) {
     if (hover == null) return;
     const x = c.scales.x.getPixelForValue(pts[hover].x), { top, bottom } = c.chartArea, ctx = c.ctx;
     ctx.save(); ctx.strokeStyle = css("--text"); ctx.globalAlpha = 0.5; ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke();
-    ctx.globalAlpha = 1; ctx.fillStyle = gradeColor(pts[hover].g); ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(x, c.scales.y.getPixelForValue(pts[hover].y), 5, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
+    ctx.globalAlpha = 1; ctx.fillStyle = css("--text"); ctx.strokeStyle = "#fff"; ctx.lineWidth = 2.5; ctx.shadowColor = "rgba(0,0,0,.45)"; ctx.shadowBlur = 4;
+    ctx.beginPath(); ctx.arc(x, c.scales.y.getPixelForValue(pts[hover].y), 7, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
   } };
   const c = new Chart(document.getElementById("c-prof"), {
     type: "line",
@@ -672,8 +681,8 @@ function climbProfile(s, best) {
     if (i == null) { if (dot) { dot.remove(); dot = null; } c.draw(); return; }
     const p = pts[i];
     readout.innerHTML = `<b>${p.g.toFixed(1)}%</b> gradient · ${p.x.toFixed(2)} ${fmt.distU()} in · ${Math.round(p.y).toLocaleString()} ${fmt.elevU()}`;
-    if (!dot) dot = L.circleMarker(p.ll, { radius: 7, color: "#fff", weight: 2, fillColor: gradeColor(p.g), fillOpacity: 1 }).addTo(map);
-    dot.setLatLng(p.ll).setStyle({ fillColor: gradeColor(p.g) });
+    if (!dot) dot = L.circleMarker(p.ll, { radius: 7, color: "#fff", weight: 2.5, fillColor: css("--text"), fillOpacity: 1, interactive: false }).addTo(map);
+    dot.setLatLng(p.ll);
     c.draw();
   };
   const nearestX = x => { let b = 0; pts.forEach((p, i) => { if (Math.abs(p.x - x) < Math.abs(pts[b].x - x)) b = i; }); return b; };
