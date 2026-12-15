@@ -381,47 +381,37 @@ PLACES = APP_DIR / "places.json"   # cached road/town names for segment endpoint
 _place_cache = {}
 
 
-def place_entry(p):
-    a = p.get("address", {})
-    kind = p.get("addresstype") or p.get("type") or ""
-    name = p.get("name") or p["display_name"].split(",")[0]
-    town = a.get("city") or a.get("town") or a.get("village") or a.get("hamlet")
-    where = [x for x in (town if town and town != name else None, a.get("county") if kind in ("road", "hamlet") else None,
-                         a.get("state"), a.get("country") if a.get("country_code") != "us" else None) if x]
-    return {"label": ", ".join([name] + where), "type": kind, "name": p["display_name"],
-            "lat": float(p["lat"]), "lon": float(p["lon"])}
-
-
-def find_place(q, viewbox=""):
-    """Search OpenStreetMap (Nominatim) for a place, preferring ones inside `viewbox`
-    (lon1,lat1,lon2,lat2: where your rides are). Returns {"places": [{name, lat, lon}]}."""
+def find_place(q, lat=None, lon=None):
+    """Towns, villages and areas matching what's typed so far, from OpenStreetMap data via Photon
+    (made for search-as-you-type), nearest to (lat, lon) first. Returns {"places": [{label, lat, lon}]}."""
     import urllib.parse
     import urllib.request
     q = q.strip()
-    if not q:
+    if len(q) < 2:
         return {"places": []}
-    if (q, viewbox) in _place_cache:
-        return _place_cache[(q, viewbox)]
-    out = []
-    for bounded in ([1, 0] if viewbox else [0]):
-        params = {"q": q, "format": "jsonv2", "limit": 10, "addressdetails": 1}
-        if viewbox:
-            params.update(viewbox=viewbox, bounded=bounded)
-        req = urllib.request.Request("https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(params),
-                                     headers={"User-Agent": "ridelog/1.0 (personal ride log)"})
-        with urllib.request.urlopen(req, timeout=20) as r:
-            out += [place_entry(p) for p in json.loads(r.read())]
-        # Towns and cities first, then other areas, then roads and single places.
-        rank = {"city": 0, "town": 0, "village": 0, "hamlet": 1, "municipality": 0, "suburb": 1, "neighbourhood": 2,
-                "county": 3, "state": 4}
-        out.sort(key=lambda p: rank.get(p["type"], 5))
-        seen, uniq = set(), []
-        for p in out:          # the town and its boundary often both come back
-            if p["label"] not in seen:
-                seen.add(p["label"]); uniq.append(p)
-        out = uniq
-    _place_cache[(q, viewbox)] = {"places": out}
-    return _place_cache[(q, viewbox)]
+    key = (q.lower(), lat, lon)
+    if key in _place_cache:
+        return _place_cache[key]
+    params = [("q", q), ("limit", 10)] + [("layer", l) for l in ("city", "district", "locality", "county")]
+    if lat and lon:
+        params += [("lat", lat), ("lon", lon)]
+    req = urllib.request.Request("https://photon.komoot.io/api/?" + urllib.parse.urlencode(params),
+                                 headers={"User-Agent": "ridelog/1.0 (personal ride log)"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        feats = json.loads(r.read()).get("features", [])
+    out, seen = [], set()
+    for f in feats:
+        p = f["properties"]
+        where = [x for x in (p.get("city") if p.get("city") != p.get("name") else None, p.get("state"),
+                             p.get("country") if p.get("countrycode") != "US" else None) if x]
+        label = ", ".join([p.get("name", "")] + where)
+        if label in seen:
+            continue
+        seen.add(label)
+        lo, la = f["geometry"]["coordinates"]
+        out.append({"label": label, "lat": la, "lon": lo})
+    _place_cache[key] = {"places": out}
+    return _place_cache[key]
 
 
 def place_lookup():
@@ -918,7 +908,7 @@ def cmd_open(args, window=False):
                 import urllib.parse
                 qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 try:
-                    return self.reply(200, find_place(qs.get("q", [""])[0], qs.get("viewbox", [""])[0]))
+                    return self.reply(200, find_place(qs.get("q", [""])[0], qs.get("lat", [None])[0], qs.get("lon", [None])[0]))
                 except Exception as e:
                     return self.reply(200, {"error": f"Couldn't look that place up ({e})."})
             return super().do_GET()

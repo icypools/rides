@@ -630,7 +630,7 @@ function segmentsPage() {
         ${q1("SELECT 1 x FROM segments WHERE name LIKE '%Climb Portal%'") ? '<option value="portal">Zwift: Climb Portal</option>' : ""}</select>
       <select id="s-kind"><option value="">All types</option><option value="climb">Climbs</option><option value="descent">Descents</option><option value="sprint">Sprints</option></select>
       <input id="s-text" type="search" placeholder="Search segments" size="22">
-      <span id="s-near-box"><span class="near-wrap"><input id="s-near" type="search" placeholder="Near a place, then Return" size="22" autocomplete="off"><div id="s-near-list" class="dropdown" hidden></div></span>
+      <span id="s-near-box"><span class="near-wrap"><input id="s-near" type="search" placeholder="Near a place…" size="22" autocomplete="off"><div id="s-near-list" class="dropdown" hidden></div></span>
         <select id="s-radius">${[1, 2, 5, 10, 25].map(r => `<option value="${r}">within ${r} ${imperial ? "mi" : "km"}</option>`).join("")}</select></span>
       <span id="s-near-at" class="muted"></span>
       <span class="count" id="s-count"></span>
@@ -641,65 +641,63 @@ function segmentsPage() {
   if (saved.world && (worlds.includes(saved.world) || saved.world === "portal")) document.getElementById("s-world").value = saved.world;
   if (saved.kind) document.getElementById("s-kind").value = saved.kind;
   if (saved.text) document.getElementById("s-text").value = saved.text;
-  // "Near a place": look the place up on OpenStreetMap, then list outdoor segments within the radius.
-  let near = saved.near || null;
+  // "Near a place": as you type, towns from OpenStreetMap drop down; tick one or more and the list
+  // shows segments near any ticked place. Each ticked place stays as a box you can untick.
+  let near = Array.isArray(saved.near) ? saved.near : [];
   document.getElementById("s-radius").value = saved.radius || 5;
-  if (near) document.getElementById("s-near").value = near.q;
-  // Prefer places where you ride: the box around the middle 80% of your outdoor segments.
   const pts = q("SELECT start_lat la, start_lon lo, end_lat la2, end_lon lo2 FROM segments WHERE world = 'outdoor'");
-  const pct = (a, f) => a.sort((x, y) => x - y)[Math.floor(f * (a.length - 1))];
-  const viewbox = pts.length ? [pct(pts.map(p => p.lo), .1) - .3, pct(pts.map(p => p.la), .1) - .3,
-    pct(pts.map(p => p.lo), .9) + .3, pct(pts.map(p => p.la), .9) + .3].map(x => x.toFixed(3)).join(",") : "";
+  const med = a => a.sort((x, y) => x - y)[Math.floor(a.length / 2)];
+  const home = pts.length ? { lat: med(pts.map(p => p.la)), lon: med(pts.map(p => p.lo)) } : null;   // bias results to where you ride
   const km = (la1, lo1, la2, lo2) => {
     const r = Math.PI / 180, a = Math.sin((la2 - la1) * r / 2) ** 2 + Math.cos(la1 * r) * Math.cos(la2 * r) * Math.sin((lo2 - lo1) * r / 2) ** 2;
     return 12742 * Math.asin(Math.sqrt(a));
   };
-  const lookUp = async () => {
-    const text = document.getElementById("s-near").value.trim(), at = document.getElementById("s-near-at");
-    if (!text) { near = null; at.textContent = ""; return render(); }
-    at.textContent = "Looking up…";
-    const r = await fetch(`/api/place?q=${encodeURIComponent(text)}&viewbox=${viewbox}`).then(r => r.json()).catch(e => ({ error: String(e) }));
-    const places = r.places || [];
-    if (!places.length) { near = null; at.textContent = r.error || `Couldn't find "${text}".`; return render(); }
-    at.textContent = "";
-    // List the matches to pick from, each with how many of your segments are around it.
-    const list = document.getElementById("s-near-list"), rad = +document.getElementById("s-radius").value * (imperial ? 1.609344 : 1);
-    list.innerHTML = places.map((p, i) => {
-      const n = pts.filter(x => Math.min(km(p.lat, p.lon, x.la, x.lo), km(p.lat, p.lon, x.la2, x.lo2)) <= rad).length;
-      return `<div class="opt" data-i="${i}"><span>${esc(p.label)}</span><span class="muted">${n ? n + " segment" + (n === 1 ? "" : "s") : p.type}</span></div>`;
-    }).join("");
+  const radKm = () => +document.getElementById("s-radius").value * (imperial ? 1.609344 : 1);
+  const awayFrom = (p, la, lo, la2, lo2) => Math.min(km(p.lat, p.lon, la, lo), km(p.lat, p.lon, la2, lo2));
+  const isOn = p => near.some(n => n.label === p.label);
+  const toggle = p => { near = isOn(p) ? near.filter(n => n.label !== p.label) : [...near, p]; render(); };
+  const list = document.getElementById("s-near-list"), nearBox = document.getElementById("s-near");
+  let shown = [], timer, asked = "";
+  const drawList = () => {
+    list.innerHTML = shown.map((p, i) => {
+      const n = pts.filter(x => awayFrom(p, x.la, x.lo, x.la2, x.lo2) <= radKm()).length;
+      return `<label class="opt"><span><input type="checkbox" data-i="${i}" ${isOn(p) ? "checked" : ""}> ${esc(p.label)}</span>
+        <span class="muted">${n ? n + " segment" + (n === 1 ? "" : "s") : ""}</span></label>`;
+    }).join("") || `<div class="opt muted">No towns match</div>`;
     list.hidden = false;
-    list.onmousedown = e => {
-      const o = e.target.closest(".opt"); if (!o) return;
-      e.preventDefault(); pick(places[+o.dataset.i]);
-    };
   };
-  const clearNear = () => {
-    near = null;
-    document.getElementById("s-near").value = "";
-    document.getElementById("s-near-list").hidden = true;
-    render();
+  const suggest = async () => {
+    const text = nearBox.value.trim();
+    if (text.length < 2) { list.hidden = true; return; }
+    asked = text;
+    const r = await fetch(`/api/place?q=${encodeURIComponent(text)}${home ? `&lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}` : ""}`)
+      .then(r => r.json()).catch(e => ({ error: String(e) }));
+    if (asked !== text) return;   // a newer search is on its way
+    const count = p => pts.filter(x => awayFrom(p, x.la, x.lo, x.la2, x.lo2) <= radKm()).length;
+    shown = (r.places || []).map(p => [count(p) > 0, p]).sort((a, b) => b[0] - a[0]).map(([, p]) => p);   // places you ride first
+    drawList();
   };
-  const pick = p => {
-    document.getElementById("s-near-list").hidden = true;
-    document.getElementById("s-near").value = p.label;
-    near = { q: p.label, lat: p.lat, lon: p.lon, name: p.label };
-    render();
-  };
+  nearBox.oninput = () => { clearTimeout(timer); timer = setTimeout(suggest, 250); };
+  nearBox.onfocus = () => { if (shown.length && nearBox.value.trim()) drawList(); };
+  nearBox.onkeydown = e => { if (e.key === "Escape") list.hidden = true; };
+  list.onmousedown = e => e.preventDefault();   // keep the box focused while ticking
+  list.onchange = e => { const i = e.target.dataset.i; if (i != null) toggle(shown[+i]); };
+  if (window.closeNear) document.removeEventListener("mousedown", window.closeNear);   // from an earlier visit
+  window.closeNear = e => { if (!e.target.closest(".near-wrap")) list.hidden = true; };
+  document.addEventListener("mousedown", window.closeNear);
   const render = () => {
-    const world = near ? "outdoor" : document.getElementById("s-world").value, kind = document.getElementById("s-kind").value,
+    const world = near.length ? "outdoor" : document.getElementById("s-world").value, kind = document.getElementById("s-kind").value,
       text = document.getElementById("s-text").value.trim(), radius = +document.getElementById("s-radius").value;
     sessionStorage.setItem("segFilter", JSON.stringify({ world: document.getElementById("s-world").value, kind, text, near, radius }));
-    document.getElementById("s-near-box").hidden = world !== "outdoor" && !near;
+    document.getElementById("s-near-box").hidden = world !== "outdoor";
 
     // A search looks through every world; the world menu applies when the box is empty.
-    document.getElementById("s-world").disabled = !!text || !!near;
-    // Once a place is picked, a ticked box names it: untick to go back to all places.
+    document.getElementById("s-world").disabled = !!text || near.length > 0;
+    // Each ticked place, as a box to untick.
     const at = document.getElementById("s-near-at");
-    if (near) {
-      at.innerHTML = `<label class="chip"><input type="checkbox" checked id="s-near-on"> Near ${esc(near.name)}</label>`;
-      document.getElementById("s-near-on").onchange = clearNear;
-    } else if (at.querySelector("#s-near-on")) at.textContent = "";
+    at.innerHTML = near.map((p, i) => `<label class="chip"><input type="checkbox" checked data-i="${i}"> ${esc(p.label.split(",").slice(0, 2).join(","))}</label>`).join(" ");
+    at.onchange = e => { const i = e.target.dataset.i; if (i != null) toggle(near[+i]); };
+    if (!list.hidden) drawList();
     const where = [], p = [];
     if (text) { where.push("s.name LIKE ?"); p.push(`%${text}%`); }
     else if (world === "portal") where.push("s.name LIKE '%Climb Portal%'");
@@ -709,11 +707,11 @@ function segmentsPage() {
         JOIN segment_efforts e ON e.segment_id = s.id JOIN activities a ON a.id = e.activity_id
         WHERE ${where.join(" AND ")} GROUP BY s.id
         ORDER BY s.origin = 'named' DESC, s.effort_count DESC, s.id`, p)
-      .map(s => near ? Object.assign(s, { away: Math.min(km(near.lat, near.lon, s.start_lat, s.start_lon), km(near.lat, near.lon, s.end_lat, s.end_lon)) }) : s)
-      .filter(s => !near || s.away <= radius * (imperial ? 1.609344 : 1));
-    if (near) rows.sort((a, b) => a.away - b.away);
+      .map(s => near.length ? Object.assign(s, { away: Math.min(...near.map(p => awayFrom(p, s.start_lat, s.start_lon, s.end_lat, s.end_lon))) }) : s)
+      .filter(s => !near.length || s.away <= radius * (imperial ? 1.609344 : 1));
+    if (near.length) rows.sort((a, b) => a.away - b.away);
     document.getElementById("s-count").textContent = `${rows.length.toLocaleString()} segment${rows.length === 1 ? "" : "s"}`;
-    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}${(text || world === "portal") && !s.name.includes("Climb Portal") ? ` <span class="muted">· ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}</span>` : ""}${near ? ` <span class="muted">· ${(s.away / (imperial ? 1.609344 : 1)).toFixed(1)} ${imperial ? "mi" : "km"} away</span>` : ""}</td>
+    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}${(text || world === "portal") && !s.name.includes("Climb Portal") ? ` <span class="muted">· ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}</span>` : ""}${near.length ? ` <span class="muted">· ${(s.away / (imperial ? 1.609344 : 1)).toFixed(1)} ${imperial ? "mi" : "km"} away</span>` : ""}</td>
       <td><span class="badge ${s.kind}">${s.kind}</span></td><td class="num">${fmt.dist(s.distance_m)} ${fmt.distU()}</td>
       <td class="num">${s.avg_grade == null ? "–" : s.avg_grade.toFixed(1) + "%"}</td><td class="num">${s.effort_count}</td>
       <td class="num">${fmt.dur(s.best)}</td><td class="num">${fmt.date(s.last)}</td></tr>`).join("");
@@ -722,13 +720,6 @@ function segmentsPage() {
   document.getElementById("s-kind").oninput = render;
   document.getElementById("s-text").oninput = render;
   document.getElementById("s-radius").oninput = render;
-  const nearBox = document.getElementById("s-near");
-  nearBox.onkeydown = e => {
-    if (e.key === "Enter") lookUp();
-    if (e.key === "Escape") document.getElementById("s-near-list").hidden = true;
-  };
-  nearBox.onblur = () => setTimeout(() => document.getElementById("s-near-list").hidden = true, 150);
-  nearBox.oninput = () => { if (!nearBox.value.trim() && near) clearNear(); };   // emptied, or its × clicked
   document.getElementById("s-rows").onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/segment/" + tr.dataset.id; };
   render();
 }
