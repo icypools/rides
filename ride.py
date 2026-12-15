@@ -458,7 +458,7 @@ def get_road(name, city="", state=""):
     return {"points": pts}
 
 
-ZWIFT_MAPS = APP_DIR / "zwift-maps"
+ZWIFT_MAPS = ROOT / "web" / "zwift-maps"   # not in git: downloaded on first use
 
 
 def zwift_map(slug):

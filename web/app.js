@@ -340,7 +340,10 @@ function drawMap(el, lines, world) {
     // The world map zwiftmap.com uses, placed by its corner coordinates (zwift-data), served by ride.py.
     const w = zwiftWorlds[world];
     el.style.background = w.background;
-    L.imageOverlay(w.image, w.bounds, { attribution: "Map &copy; Zwift" }).addTo(map);
+    const m = map;
+    L.imageOverlay(w.image, w.bounds, { attribution: "Map &copy; Zwift" }).addTo(m)
+      .on("error", () => { el.style.background = "#cfd8c9";   // no image: draw the roads from your own rides instead
+        L.polyline(worldRoads(world), { color: "#fff", weight: 5, opacity: 1, interactive: false }).addTo(m).bringToBack(); });
   } else if (indoor) {
     el.style.background = "#cfd8c9";
     L.polyline(worldRoads(world), { color: "#fff", weight: 5, opacity: 1, interactive: false }).addTo(map);
