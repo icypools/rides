@@ -556,27 +556,39 @@ function rideCharts(recs, a) {
       if (!band) return;
       const { ctx, chartArea: ar, scales: { x } } = chart;
       ctx.save();
-      ctx.fillStyle = css("--accent") + "30";
+      ctx.fillStyle = SEG_BLUE + "30";
       const x0 = x.getPixelForValue(band[0]), x1 = x.getPixelForValue(band[1]);
       ctx.fillRect(x0, ar.top, Math.max(2, x1 - x0), ar.bottom - ar.top);
       ctx.restore();
     },
-    afterDatasetsDraw(chart) {
-      if (hoverT == null) return;
-      const { ctx, chartArea: ar, scales: { x, y } } = chart;
-      const data = chart.data.datasets[0].data;
-      const i = nearest(data, hoverT);
-      const px = x.getPixelForValue(hoverT);
-      ctx.save();
-      ctx.strokeStyle = css("--muted"); ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.moveTo(px, ar.top); ctx.lineTo(px, ar.bottom); ctx.stroke();
-      if (data[i] && data[i].y != null) {
-        ctx.fillStyle = chart.data.datasets[0].borderColor; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(x.getPixelForValue(data[i].x), y.getPixelForValue(data[i].y), 5, 0, 2 * Math.PI);
-        ctx.fill(); ctx.stroke();
-      }
-      ctx.restore();
-    },
+  };
+  // The hover line and dots go on a see-through canvas over each chart, so moving the mouse only
+  // redraws that thin layer and never the charts themselves.
+  const overlays = new Map(), muted = css("--muted");
+  const drawHover = c => {
+    let o = overlays.get(c);
+    if (!o) {
+      o = document.createElement("canvas");
+      o.style.cssText = "position:absolute;left:0;top:0;pointer-events:none";
+      c.canvas.parentNode.appendChild(o); overlays.set(c, o);
+    }
+    const dpr = window.devicePixelRatio || 1, w = c.canvas.clientWidth, h = c.canvas.clientHeight;
+    if (o.width !== Math.round(w * dpr) || o.height !== Math.round(h * dpr)) {
+      o.width = Math.round(w * dpr); o.height = Math.round(h * dpr); o.style.width = w + "px"; o.style.height = h + "px";
+    }
+    const ctx = o.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    if (hoverT == null) return;
+    const { chartArea: ar, scales: { x, y } } = c, data = c.data.datasets[0].data, i = nearest(data, hoverT);
+    const px = x.getPixelForValue(hoverT);
+    ctx.strokeStyle = muted; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(px, ar.top); ctx.lineTo(px, ar.bottom); ctx.stroke();
+    if (data[i] && data[i].y != null) {
+      ctx.fillStyle = c.data.datasets[0].borderColor; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x.getPixelForValue(data[i].x), y.getPixelForValue(data[i].y), 5, 0, 2 * Math.PI);
+      ctx.fill(); ctx.stroke();
+    }
   };
   const all = [];
   metrics.forEach((m, idx) => {
@@ -611,25 +623,19 @@ function rideCharts(recs, a) {
   });
   const show = t => {
     hoverT = Math.max(0, Math.min(t, recs.at(-1).t));
-    all.forEach(c => c.draw());
+    hoverHooks.show(hoverT);   // the map dot first: it is what the eye follows
+    all.forEach(drawHover);
     readout.innerHTML = `<b>${fmt.dur(hoverT)}</b>` + metrics.map(m => {
       const v = m.data[nearest(m.data, hoverT)]?.y;
       return ` · <span style="color:${m.color}">${v == null ? "–" : m.dp ? v.toFixed(m.dp) : Math.round(v).toLocaleString()} ${m.unit}</span>`;
     }).join("");
-    hoverHooks.show(hoverT);
   };
   const hide = () => {
-    pending = null; hoverT = null; all.forEach(c => c.draw()); hoverHooks.hide();
+    hoverT = null; all.forEach(drawHover); hoverHooks.hide();
     readout.textContent = "Hover a chart to see that moment on every chart and on the map.";
   };
-  // Mouse moves come faster than the screen redraws: draw once per frame, for the latest position.
-  let pending = null;
-  const showSoon = t => {
-    if (pending === null) requestAnimationFrame(() => { const t = pending; pending = null; if (t !== null) show(t); });
-    pending = t;
-  };
   all.forEach(c => {
-    c.canvas.addEventListener("mousemove", e => showSoon(c.scales.x.getValueForPixel(e.offsetX)));
+    c.canvas.addEventListener("mousemove", e => show(c.scales.x.getValueForPixel(e.offsetX)));
     c.canvas.addEventListener("touchmove", e => {
       const r = c.canvas.getBoundingClientRect();
       show(c.scales.x.getValueForPixel(e.touches[0].clientX - r.left)); e.preventDefault();
