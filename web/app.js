@@ -241,7 +241,7 @@ function ridePage(id) {
   const recs = q("SELECT t, lat_e6, lon_e6, alt_dm, dist_m, speed_cms, power, cadence, hr, temp FROM records WHERE activity_id = ? ORDER BY t", [id]);
   const laps = q("SELECT * FROM laps WHERE activity_id = ? ORDER BY idx", [id]);
   const bests = q("SELECT duration_s, watts FROM power_bests WHERE activity_id = ? ORDER BY duration_s", [id]);
-  const efforts = q(`SELECT e.*, s.name, s.kind, s.id sid, s.effort_count FROM segment_efforts e JOIN segments s ON s.id = e.segment_id
+  const efforts = q(`SELECT e.*, s.name, s.kind, s.id sid, s.effort_count, s.distance_m, s.avg_grade FROM segment_efforts e JOIN segments s ON s.id = e.segment_id
                      WHERE e.activity_id = ? ORDER BY e.start_t`, [id]);
   const devices = q("SELECT DISTINCT manufacturer, product, device_type FROM devices WHERE activity_id = ? AND manufacturer IS NOT NULL", [id]);
   const stat = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
@@ -266,9 +266,11 @@ function ridePage(id) {
       <div class="ride-side">
       <div class="panel" id="ride-charts"><div class="readout" id="readout">Hover a chart to see that moment on every chart and on the map.</div></div>
     ${bests.length ? `<h2>Best power</h2><div class="panel"><div class="chart"><canvas id="c-bests"></canvas></div></div>` : ""}
-    ${efforts.length ? `<h2>Segments</h2><div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Time</th>
+    ${efforts.length ? `<h2>Segments</h2><div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Length</th><th class="num">Grade</th><th class="num">Time</th>
       <th class="num">Speed</th><th class="num">Avg W</th><th class="num">HR</th><th class="num">Rank</th></tr></thead><tbody id="efforts">
       ${efforts.map(e => `<tr data-sid="${e.sid}" data-t0="${e.start_t}" data-t1="${e.end_t}"><td class="title">${esc(e.name)}</td><td><span class="badge ${e.kind}">${e.kind}</span></td>
+        <td class="num">${fmt.dist(e.distance_m)} ${fmt.distU()}</td>
+        <td class="num">${e.kind === "sprint" || e.avg_grade == null ? "–" : e.avg_grade.toFixed(1) + "%"}</td>
         <td class="num">${fmt.dur(e.elapsed_s)}</td><td class="num">${fmt.speed(e.avg_speed)} ${fmt.speedU()}</td>
         <td class="num">${fmt.int(e.avg_power)}</td><td class="num">${fmt.int(e.avg_hr)}</td>
         <td class="num">${e.rank === 1 ? '<span class="badge pr">PR</span> ' : ""}${e.rank} / ${e.effort_count}</td></tr>`).join("")}
