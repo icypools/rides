@@ -1,5 +1,5 @@
 {
- "_help": "Named segments. Each needs a name and start/end [lat, lon]; world is 'outdoor' or a Zwift world (watopia, france, ...). An auto-detected segment within 150 m of a named one is replaced by it. Run `./ride.py rebuild-segments` after editing. Entries marked source zwift-data are Zwift's own KOM climbs, start and end from the zwift-data package (MIT).",
+ "_help": "Named segments. Each needs a name and start/end [lat, lon]; world is 'outdoor' or a Zwift world (watopia, france, ...). An auto-detected segment within 150 m of a named one is replaced by it. Run `./ride.py rebuild-segments` after editing. Entries marked source zwift-data are Zwift's own KOM climbs and sprints, start and end from the zwift-data package (MIT).",
  "segments": [
   {
    "name": "Alpe du Zwift",
@@ -966,6 +966,966 @@
    ],
    "source": "zwift-data",
    "length_m": 2003
+  },
+  {
+   "name": "Ballon Sprint",
+   "kind": "sprint",
+   "world": "france",
+   "start": [
+    -21.721477,
+    166.18627
+   ],
+   "end": [
+    -21.719871,
+    166.187031
+   ],
+   "length_m": 214,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Ballon Sprint (reverse)",
+   "kind": "sprint",
+   "world": "france",
+   "start": [
+    -21.71738,
+    166.187128
+   ],
+   "end": [
+    -21.719874,
+    166.186967
+   ],
+   "length_m": 331,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Broad St.",
+   "kind": "sprint",
+   "world": "richmond",
+   "start": [
+    37.54645,
+    -77.443512
+   ],
+   "end": [
+    37.544953,
+    -77.440921
+   ],
+   "length_m": 283,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Broad St. (reverse)",
+   "kind": "sprint",
+   "world": "richmond",
+   "start": [
+    37.544634,
+    -77.440342
+   ],
+   "end": [
+    37.54499,
+    -77.440937
+   ],
+   "length_m": 66,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Fuego Flats",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.640803,
+    166.978637
+   ],
+   "end": [
+    -11.639186,
+    166.98236
+   ],
+   "length_m": 496,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Innsbruck Sprint",
+   "kind": "sprint",
+   "world": "innsbruck",
+   "start": [
+    47.277587,
+    11.397484
+   ],
+   "end": [
+    47.279212,
+    11.400163
+   ],
+   "length_m": 272,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Innsbruck Sprint (reverse)",
+   "kind": "sprint",
+   "world": "innsbruck",
+   "start": [
+    47.27999,
+    11.401857
+   ],
+   "end": [
+    47.279277,
+    11.400141
+   ],
+   "length_m": 152,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Lutece Sprint",
+   "kind": "sprint",
+   "world": "paris",
+   "start": [
+    48.871812,
+    2.301604
+   ],
+   "end": [
+    48.872407,
+    2.299745
+   ],
+   "length_m": 151,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Lutece Sprint (reverse)",
+   "kind": "sprint",
+   "world": "paris",
+   "start": [
+    48.873298,
+    2.296841
+   ],
+   "end": [
+    48.872359,
+    2.299673
+   ],
+   "length_m": 232,
+   "source": "zwift-data"
+  },
+  {
+   "name": "\u00c9glise Sprint",
+   "kind": "sprint",
+   "world": "paris",
+   "start": [
+    48.872917,
+    2.321367
+   ],
+   "end": [
+    48.874934,
+    2.319884
+   ],
+   "length_m": 251,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Monceau Sprint",
+   "kind": "sprint",
+   "world": "paris",
+   "start": [
+    48.879676,
+    2.305363
+   ],
+   "end": [
+    48.880481,
+    2.309249
+   ],
+   "length_m": 300,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Tchou Tchou Sprint",
+   "kind": "sprint",
+   "world": "paris",
+   "start": [
+    48.88275,
+    2.32264
+   ],
+   "end": [
+    48.882374,
+    2.320669
+   ],
+   "length_m": 152,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Marina Sprint",
+   "kind": "sprint",
+   "world": "france",
+   "start": [
+    -21.738973,
+    166.171496
+   ],
+   "end": [
+    -21.738089,
+    166.1742
+   ],
+   "length_m": 345,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Marina Sprint (reverse)",
+   "kind": "sprint",
+   "world": "france",
+   "start": [
+    -21.738774,
+    166.175755
+   ],
+   "end": [
+    -21.738057,
+    166.174242
+   ],
+   "length_m": 194,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Richmond Sprint",
+   "kind": "sprint",
+   "world": "richmond",
+   "start": [
+    37.55739,
+    -77.466343
+   ],
+   "end": [
+    37.556194,
+    -77.464321
+   ],
+   "length_m": 222,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Richmond Sprint (reverse)",
+   "kind": "sprint",
+   "world": "richmond",
+   "start": [
+    37.555164,
+    -77.462448
+   ],
+   "end": [
+    37.556261,
+    -77.464283
+   ],
+   "length_m": 203,
+   "source": "zwift-data"
+  },
+  {
+   "name": "New York Sprint",
+   "kind": "sprint",
+   "world": "new-york",
+   "start": [
+    40.772906,
+    -73.976575
+   ],
+   "end": [
+    40.771731,
+    -73.977352
+   ],
+   "length_m": 148,
+   "source": "zwift-data"
+  },
+  {
+   "name": "New York Sprint (reverse)",
+   "kind": "sprint",
+   "world": "new-york",
+   "start": [
+    40.770164,
+    -73.979171
+   ],
+   "end": [
+    40.771661,
+    -73.977309
+   ],
+   "length_m": 230,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Pav\u00e9 Sprint",
+   "kind": "sprint",
+   "world": "france",
+   "start": [
+    -21.699338,
+    166.175026
+   ],
+   "end": [
+    -21.697797,
+    166.172719
+   ],
+   "length_m": 340,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Pav\u00e9 Sprint (reverse)",
+   "kind": "sprint",
+   "world": "france",
+   "start": [
+    -21.699263,
+    166.170187
+   ],
+   "end": [
+    -21.697852,
+    166.172719
+   ],
+   "length_m": 343,
+   "source": "zwift-data"
+  },
+  {
+   "name": "London Sprint",
+   "kind": "sprint",
+   "world": "london",
+   "start": [
+    51.503364,
+    -0.137075
+   ],
+   "end": [
+    51.504314,
+    -0.134728
+   ],
+   "length_m": 194,
+   "source": "zwift-data"
+  },
+  {
+   "name": "London Sprint (reverse)",
+   "kind": "sprint",
+   "world": "london",
+   "start": [
+    51.505145,
+    -0.132421
+   ],
+   "end": [
+    51.504233,
+    -0.134657
+   ],
+   "length_m": 185,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Watopia Sprint",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.649098,
+    166.94939
+   ],
+   "end": [
+    -11.647242,
+    166.949251
+   ],
+   "length_m": 353,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Watopia Sprint (reverse)",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.645755,
+    166.948167
+   ],
+   "end": [
+    -11.647215,
+    166.949176
+   ],
+   "length_m": 199,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Yorkshire Sprint",
+   "kind": "sprint",
+   "world": "yorkshire",
+   "start": [
+    53.991156,
+    -1.556884
+   ],
+   "end": [
+    53.992637,
+    -1.559326
+   ],
+   "length_m": 256,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Yorkshire Sprint (reverse)",
+   "kind": "sprint",
+   "world": "yorkshire",
+   "start": [
+    53.995104,
+    -1.557614
+   ],
+   "end": [
+    53.99268,
+    -1.559249
+   ],
+   "length_m": 394,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Prime (reverse)",
+   "kind": "sprint",
+   "world": "crit-city",
+   "start": [
+    -10.38455,
+    165.79986
+   ],
+   "end": [
+    -10.38605,
+    165.799592
+   ],
+   "length_m": 299,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Village Sprint",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.758027,
+    165.847979
+   ],
+   "end": [
+    -10.759129,
+    165.847893
+   ],
+   "length_m": 144,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Tower Sprint",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.794754,
+    165.837561
+   ],
+   "end": [
+    -10.792618,
+    165.835876
+   ],
+   "length_m": 315,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Tower Sprint (reverse)",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.790121,
+    165.836509
+   ],
+   "end": [
+    -10.792618,
+    165.835973
+   ],
+   "length_m": 290,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Castle Park Sprint",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.801667,
+    165.840951
+   ],
+   "end": [
+    -10.800924,
+    165.842228
+   ],
+   "length_m": 211,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Castle Park Sprint (reverse)",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.801177,
+    165.843902
+   ],
+   "end": [
+    -10.800953,
+    165.842292
+   ],
+   "length_m": 217,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Alley Sprint",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.798519,
+    165.84932
+   ],
+   "end": [
+    -10.801093,
+    165.847356
+   ],
+   "length_m": 389,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Alley Sprint (reverse)",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.80344,
+    165.844642
+   ],
+   "end": [
+    -10.801066,
+    165.847292
+   ],
+   "length_m": 417,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Railway Sprint",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.790247,
+    165.839771
+   ],
+   "end": [
+    -10.785936,
+    165.84049
+   ],
+   "length_m": 497,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Boardwalk Sprint",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.803595,
+    165.806994
+   ],
+   "end": [
+    -10.805734,
+    165.806994
+   ],
+   "length_m": 238,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Tidepool Sprint",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.804606,
+    165.82091
+   ],
+   "end": [
+    -10.801796,
+    165.820835
+   ],
+   "length_m": 321,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Shisa Sprint (reverse)",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.812109,
+    165.805031
+   ],
+   "end": [
+    -10.810166,
+    165.803668
+   ],
+   "length_m": 268,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Shisa Sprint",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.808556,
+    165.801673
+   ],
+   "end": [
+    -10.810104,
+    165.803711
+   ],
+   "length_m": 289,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Village Sprint (reverse)",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.759547,
+    165.846745
+   ],
+   "end": [
+    -10.75913,
+    165.847839
+   ],
+   "length_m": 150,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Country Sprint (reverse)",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.754896,
+    165.838859
+   ],
+   "end": [
+    -10.755379,
+    165.837711
+   ],
+   "length_m": 149,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Champion's Sprint",
+   "kind": "sprint",
+   "world": "scotland",
+   "start": [
+    55.638419,
+    -5.218661
+   ],
+   "end": [
+    55.636622,
+    -5.218676
+   ],
+   "length_m": 200,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Breakaway Brae",
+   "kind": "sprint",
+   "world": "scotland",
+   "start": [
+    55.655472,
+    -5.229405
+   ],
+   "end": [
+    55.658637,
+    -5.230507
+   ],
+   "length_m": 621,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Breakaway Brae (reverse)",
+   "kind": "sprint",
+   "world": "scotland",
+   "start": [
+    55.656379,
+    -5.232118
+   ],
+   "end": [
+    55.658686,
+    -5.230422
+   ],
+   "length_m": 405,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Stoneway Sprint",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.706783,
+    166.932503
+   ],
+   "end": [
+    -11.708591,
+    166.935539
+   ],
+   "length_m": 404,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Stoneway Sprint (reverse)",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.710986,
+    166.938071
+   ],
+   "end": [
+    -11.708563,
+    166.935593
+   ],
+   "length_m": 400,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Acropolis Sprint",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.710592,
+    166.948929
+   ],
+   "end": [
+    -11.710506,
+    166.950366
+   ],
+   "length_m": 453,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Acropolis Sprint (reverse)",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.713211,
+    166.950291
+   ],
+   "end": [
+    -11.71049,
+    166.950431
+   ],
+   "length_m": 455,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Sasquatch Sprint",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.714803,
+    166.978884
+   ],
+   "end": [
+    -11.711832,
+    166.97927
+   ],
+   "length_m": 360,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Sasquatch Sprint (reverse)",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.709204,
+    166.980225
+   ],
+   "end": [
+    -11.711776,
+    166.979216
+   ],
+   "length_m": 358,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Woodland Sprint",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.693505,
+    166.994827
+   ],
+   "end": [
+    -11.689829,
+    166.99399
+   ],
+   "length_m": 503,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Woodland Sprint (reverse)",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.686495,
+    166.993636
+   ],
+   "end": [
+    -11.689804,
+    166.993915
+   ],
+   "length_m": 497,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Jarvis Sprint",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.651769,
+    166.934198
+   ],
+   "end": [
+    -11.650026,
+    166.933887
+   ],
+   "length_m": 202,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Jarvis Sprint (reverse)",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.648241,
+    166.934295
+   ],
+   "end": [
+    -11.649983,
+    166.933823
+   ],
+   "length_m": 202,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Center Sprint",
+   "kind": "sprint",
+   "world": "new-york",
+   "start": [
+    40.659859,
+    -73.971435
+   ],
+   "end": [
+    40.661087,
+    -73.969933
+   ],
+   "length_m": 203,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Center Sprint (reverse)",
+   "kind": "sprint",
+   "world": "new-york",
+   "start": [
+    40.662549,
+    -73.968721
+   ],
+   "end": [
+    40.661122,
+    -73.970008
+   ],
+   "length_m": 203,
+   "source": "zwift-data"
+  },
+  {
+   "name": "The Peristyle Sprint",
+   "kind": "sprint",
+   "world": "new-york",
+   "start": [
+    40.652083,
+    -73.969998
+   ],
+   "end": [
+    40.653805,
+    -73.965958
+   ],
+   "length_m": 400,
+   "source": "zwift-data"
+  },
+  {
+   "name": "The Peristyle Sprint (reverse)",
+   "kind": "sprint",
+   "world": "new-york",
+   "start": [
+    40.656399,
+    -73.96297
+   ],
+   "end": [
+    40.653875,
+    -73.965937
+   ],
+   "length_m": 397,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Manhattan Sprint",
+   "kind": "sprint",
+   "world": "new-york",
+   "start": [
+    40.704968,
+    -73.98917
+   ],
+   "end": [
+    40.707047,
+    -73.990318
+   ],
+   "length_m": 254,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Manhattan Sprint (reverse)",
+   "kind": "sprint",
+   "world": "new-york",
+   "start": [
+    40.709112,
+    -73.991547
+   ],
+   "end": [
+    40.70706,
+    -73.990409
+   ],
+   "length_m": 251,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Boardwalk Sprint (reverse)",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.80847,
+    165.806919
+   ],
+   "end": [
+    -10.805756,
+    165.806919
+   ],
+   "length_m": 302,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Tidepool Sprint (reverse)",
+   "kind": "sprint",
+   "world": "makuri-islands",
+   "start": [
+    -10.79925,
+    165.819772
+   ],
+   "end": [
+    -10.801767,
+    165.820899
+   ],
+   "length_m": 310,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Sunset Sprint",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.668757,
+    166.930261
+   ],
+   "end": [
+    -11.66724,
+    166.928533
+   ],
+   "length_m": 258,
+   "source": "zwift-data"
+  },
+  {
+   "name": "Sunset Sprint (reverse)",
+   "kind": "sprint",
+   "world": "watopia",
+   "start": [
+    -11.666611,
+    166.926216
+   ],
+   "end": [
+    -11.667269,
+    166.928437
+   ],
+   "length_m": 254,
+   "source": "zwift-data"
   }
  ],
  "_alpe_bends": "Bend points were found automatically from your fastest Alpe ascent (the 21 sharpest turns, numbered 21 at the bottom to 1 at the top)."

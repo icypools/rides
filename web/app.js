@@ -583,7 +583,7 @@ function segmentsPage() {
     const where = [], p = [];
     if (text) { where.push("s.name LIKE ?"); p.push(`%${text}%`); }
     else if (world === "portal") where.push("s.name LIKE '%Climb Portal%'");
-    else { where.push("s.world = ?"); p.push(world); }
+    else { where.push("s.world = ? AND s.name NOT LIKE '%Climb Portal%'"); p.push(world); }   // portal climbs live under Climb Portal
     if (kind) { where.push("(s.kind = ? OR s.kind = 'custom')"); p.push(kind); }
     const rows = q(`SELECT s.*, min(e.elapsed_s) best, max(a.start_ts) last FROM segments s
         JOIN segment_efforts e ON e.segment_id = s.id JOIN activities a ON a.id = e.activity_id

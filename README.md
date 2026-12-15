@@ -107,6 +107,10 @@ Computed at import (and by `rebuild-segments`):
 * **Climb Portal climbs** come from ride titles ("Climb Portal: Mt Fuji at 100% Elevation"):
   bottom of the climb to its highest point, a segment even if ridden once. One segment per climb
   whichever world you entered it from (efforts come from the ride titles); no auto segments on them.
-* **Overlaps**: an auto climb that is mostly a named climb (or the same climb found on another
-  route) is dropped. A piece of a named climb stays only if some ride did the piece but not the
-  whole climb, and is named after it ("Ventoux KOM, middle 10.2 km").
+* **Overlaps** (`prune` in `segments.py`): one segment per stretch of road. An auto segment is
+  dropped if it is the same stretch as one already kept, a piece of a longer climb (unless it is a
+  kick at least 2% steeper than it, at most two per climb; outdoors also kept if two rides did the
+  piece without the whole), the same climb plus lead-in road, or half-overlaps a busier one. Every
+  rebuild prints what it dropped and checks the result for pairs still sharing most of their road.
+  In Zwift only Zwift's own sprints are used. Efforts count every lap, and only in the segment's
+  direction.

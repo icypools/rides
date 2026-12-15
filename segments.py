@@ -263,24 +263,117 @@ def overlap(a, b):
     return shared / max(a["distance_m"], b["distance_m"])
 
 
+def is_kick(seg):
+    """A short steep pitch (up or down): kept as its own segment even inside a longer one."""
+    g = seg.get("avg_grade")
+    return seg["kind"] in ("climb", "descent") and g is not None and abs(g) >= KICK_MIN_GRADE - 0.5 \
+        and seg["distance_m"] <= KICK_MAX_LEN
+
+
+def steeper(a, k):
+    """a is a kick clearly steeper than the climb (or descent) k it sits in."""
+    return is_kick(a) and abs(a["avg_grade"] or 0) >= abs(k.get("avg_grade") or 0) + 2
+
+
+def shared_m(a, b):
+    """Metres of a's route that b also covers, in the same direction."""
+    return overlap(a, b) * max(a["distance_m"], b["distance_m"])
+
+
+def prune(segs):
+    """One segment per stretch of road. Named segments always stay. An auto segment is dropped when
+    it is the same stretch as one already kept (80%+ either way), a piece of a longer climb (unless
+    it is a kick at least 2% steeper than it, or two rides did the piece without the whole), the same
+    climb plus some lead-in road, or half-overlaps a busier segment of the same sort without either
+    containing the other. The busiest go first.
+    Returns (kept, [(dropped, reason)])."""
+    kept = [s for s in segs if s["origin"] != "auto"]
+    removed = []
+    autos = sorted((s for s in segs if s["origin"] == "auto"), key=lambda s: (-len(s["rides"]), -s["distance_m"]))
+    for a in autos:
+        why = None
+        for k in kept:
+            if k["world"] != a["world"] or k["kind"] != a["kind"]:
+                continue
+            sh = shared_m(a, k)
+            if not sh:
+                continue
+            inside, cover = sh / a["distance_m"], sh / k["distance_m"]
+            if inside >= 0.8 and cover >= 0.8:
+                why = f"same stretch as {k['name']}"
+            elif inside >= 0.8:                                   # a is a piece of k
+                if steeper(a, k):
+                    a.setdefault("inside", []).append(id(k))
+                elif is_kick(a) or (k["origin"] != "auto" and k["world"] != "outdoor") \
+                        or len(a["rides"] - k["rides"]) < 2:
+                    why = f"part of {k['name']}"
+            elif cover >= 0.8:                                    # k is a piece of a
+                if k["distance_m"] >= 0.5 * a["distance_m"] and len(a["rides"] - k["rides"]) < 2:
+                    why = f"{k['name']} with extra road"
+            elif sh / min(a["distance_m"], k["distance_m"]) >= 0.5:
+                why = f"overlaps {k['name']}"
+            if why:
+                break
+        if why:
+            removed.append((a, why))
+        else:
+            kept.append(a)
+    # At most the two steepest kicks inside any one climb: a climb that is steep all the way
+    # (one kick after another) is just a steep climb.
+    by_parent = {}
+    for a in kept:
+        for pid in a.get("inside", []):
+            by_parent.setdefault(pid, []).append(a)
+    names = {id(k): k["name"] for k in kept}
+    drop = {}
+    for pid, kicks in by_parent.items():
+        for a in sorted(kicks, key=lambda a: -abs(a["avg_grade"]))[2:]:
+            drop[id(a)] = (a, f"third or later kick in {names.get(pid, 'a climb')}")
+    removed += list(drop.values())
+    return [a for a in kept if id(a) not in drop], removed
+
+
+def check_overlaps(con):
+    """Report pairs of segments that still share most of their road (kicks inside climbs excepted)."""
+    rows = con.execute("SELECT id, name, kind, world, distance_m, avg_grade, polyline FROM segments").fetchall()
+    segs = [dict(id=r[0], name=r[1], kind=r[2], world=r[3], distance_m=r[4], avg_grade=r[5], polyline=json.loads(r[6]))
+            for r in rows]
+    out = []
+    for i, a in enumerate(segs):
+        for b in segs[i + 1:]:
+            if a["world"] != b["world"] or a["kind"] != b["kind"]:
+                continue
+            if "Climb Portal" in a["name"] and "Climb Portal" in b["name"]:
+                continue   # same portal climb at another elevation %: different gradient, on purpose
+            sh = shared_m(a, b)
+            if not sh:
+                continue
+            short, long_ = sorted((a, b), key=lambda s: s["distance_m"])
+            if sh / long_["distance_m"] >= 0.8:
+                out.append((a["name"], b["name"], "same stretch"))
+    return out
+
+
 def part_of_named(seg, named):
-    """An auto segment that is a piece of a named climb is called after it, e.g. "Ventoux KOM, top 10.0 km".
-    Returns (name, the named climb's name) or None."""
+    """An auto segment that is a piece of a named Zwift climb is called after it:
+    "Epic KOM · steep 0.8 km" for a kick, "Ventoux KOM, top 10.0 km" for a longer piece."""
     if seg["kind"] != "climb" or seg["world"] == "outdoor":   # outdoors the road names already say where
         return None
     for o in named:
         if o["world"] != seg["world"] or o["distance_m"] <= seg["distance_m"]:
             continue
-        if overlap(seg, o) * o["distance_m"] / seg["distance_m"] < 0.9:
+        if shared_m(seg, o) / seg["distance_m"] < 0.8:
             continue
         km = f"{seg['distance_m'] / 1000:.1f} km"
+        if is_kick(seg):
+            return f"{o['name']} · steep {km} at {abs(seg['avg_grade']):.1f}%"
         if dist_m(*seg["end"], *o["end"]) < 300:
-            where = f"top {km}" if seg["kind"] == "climb" else f"last {km}"
+            where = f"top {km}"
         elif dist_m(*seg["start"], *o["start"]) < 300:
             where = f"first {km}"
         else:
             where = f"middle {km}"
-        return f"{o['name']}, {where}", o["name"]
+        return f"{o['name']}, {where}"
     return None
 
 
@@ -288,6 +381,8 @@ def classify(detected, grade):
     """Label by what the road actually does: never call a downhill a climb."""
     if grade is None:
         return detected
+    if detected == "sprint" and -3 < grade < 2:
+        return "sprint"            # a sprint on a slight downhill is still a sprint
     if grade >= 2:
         return "climb"
     if grade <= -1:
@@ -418,7 +513,7 @@ def portal_climbs(tracks, titles):
         tr, i0, i1 = done[0]
         seg = seg_from(tr, i0, i1, "climb", "named", climb + (f" at {pct}%" if pct != 100 else "") + " · Climb Portal")
         seg["portal"] = True
-        seg["efforts"] = [effort(t, a, b) for t, a, b in done]
+        seg["titled"] = done
         segs.append(seg)
     return segs
 
@@ -455,7 +550,13 @@ def match(seg, tr):
             e = lo + int(np.argmin(win))
             if de[e] < R:
                 seg_lat, seg_lon = tr.lat[s:e + 1], tr.lon[s:e + 1]
-                if all(dist_vec(seg_lat, seg_lon, la, lo_).min() < 2.5 * R for la, lo_ in checks):
+                dists = [dist_vec(seg_lat, seg_lon, la, lo_) for la, lo_ in checks]
+                order = [int(np.argmin(dv)) for dv in dists]
+                # every checkpoint passed, in the segment's direction (not the road ridden the other way)
+                g = seg.get("avg_grade")
+                rise = tr.alt[e] - tr.alt[s]
+                wrong_way = g is not None and abs(g) >= 2 and not np.isnan(rise) and rise * g < 0
+                if not wrong_way and all(dv.min() < 2.5 * R for dv in dists) and all(a <= b for a, b in zip(order, order[1:])):
                     efforts.append(effort(tr, s, e))
                     found = True
                     i = e + 1
@@ -519,18 +620,8 @@ def rebuild(con, lookup=lambda lat, lon: None):
                and dist_m(*o["start"], *seg["start"]) < (150 if o in named else dup_r)
                and dist_m(*o["end"], *seg["end"]) < (150 if o in named else dup_r) for o in segs):
             continue
-        # The same climb found in two lengths (e.g. from two routes): keep the named one, or the most ridden.
-        if any(o["world"] == seg["world"] and (o["kind"] == seg["kind"] or (o in named and seg["kind"] == "climb"))
-               and overlap(o, seg) >= 0.75 for o in segs):
-            continue
         # Nothing extra on Climb Portal climbs: each is one segment.
-        if any(o.get("portal") and o["world"] == seg["world"]
-               and overlap(seg, o) * max(o["distance_m"], seg["distance_m"]) >= 0.5 * seg["distance_m"] for o in named):
-            continue
-        # A named climb with a bit of lead-in road is still that climb.
-        if seg["kind"] == "climb" and any(
-                o["world"] == seg["world"] and o["kind"] == "climb" and o["distance_m"] >= 0.5 * seg["distance_m"]
-                and overlap(o, seg) * seg["distance_m"] / o["distance_m"] >= 0.85 for o in named):
+        if any(o.get("portal") and o["world"] == seg["world"] and shared_m(seg, o) >= 0.5 * seg["distance_m"] for o in named):
             continue
         segs.append(seg)
 
@@ -539,32 +630,43 @@ def rebuild(con, lookup=lambda lat, lon: None):
         by_world.setdefault(tr.world, []).append(tr)
     con.execute("DELETE FROM segment_efforts")
     con.execute("DELETE FROM segments")
-    total = 0
-    ridden = {}
+    found = []
     for seg in segs:
         if seg.get("portal"):
             # Rides titled with this climb, plus any other portal ride that went on to ride it
             # (but not the same climb at another elevation %, which has its own segment).
+            # Every time up it in a ride titled with it (laps count); a ride from another world, where
+            # the portal road sits elsewhere, counts its one climb to the top.
             same = seg["name"].split(" · ")[0].split(" at ")[0]
-            efforts = seg["efforts"] + [e for tr in by_world.get(seg["world"], [])
-                                        if not (PORTAL_RE.match(titles.get(tr.aid) or "") or [None, ""])[1].strip() == same
-                                        for e in match(seg, tr)]
+            efforts = []
+            for t, a, b in seg["titled"]:
+                laps = match(seg, t) if t.world == seg["world"] else []
+                efforts += laps or [effort(t, a, b)]
+            efforts += [e for tr in by_world.get(seg["world"], [])
+                        if not (PORTAL_RE.match(titles.get(tr.aid) or "") or [None, ""])[1].strip() == same
+                        for e in match(seg, tr)]
         else:
             efforts = [e for tr in by_world.get(seg["world"], []) for e in match(seg, tr)]
         if seg["origin"] == "auto" and len({e["activity_id"] for e in efforts}) < MIN_RIDES:
             continue
+        if seg["origin"] == "auto" and seg["kind"] == "sprint" and seg["world"] != "outdoor":
+            continue   # Zwift's own sprints (segments.json) are the sprints there
         # Auto segments only ever ridden inside Climb Portal rides are bits of portal climbs or the
         # shared road to the portal: the climb's own segment covers that.
         if seg["origin"] == "auto" and efforts and all(PORTAL_RE.match(titles.get(e["activity_id"]) or "") for e in efforts):
             continue
-        rides = {e["activity_id"] for e in efforts}
-        ridden[seg["name"]] = rides
+        seg["effs"], seg["rides"] = efforts, {e["activity_id"] for e in efforts}
+        found.append(seg)
+
+    kept, removed = prune(found)
+    for seg, why in removed:
+        print(f"segments: dropped {seg['world']} {seg['kind']} {seg['distance_m'] / 1000:.1f} km ({len(seg['rides'])} rides): {why}")
+
+    total = 0
+    for seg in kept:
+        efforts = seg["effs"]
         if seg["origin"] == "auto":
-            part = part_of_named(seg, named)
-            # A piece of a named climb only earns its own row if some ride did the piece but not the whole.
-            if part and rides <= ridden.get(part[1], set()):
-                continue
-            seg["name"] = (part and part[0]) or place_name(seg, efforts, titles, lookup) or seg["name"]
+            seg["name"] = part_of_named(seg, named) or place_name(seg, efforts, titles, lookup) or seg["name"]
         sid = con.execute(
             "INSERT INTO segments (name, kind, origin, world, start_lat, start_lon, end_lat, end_lon, "
             "distance_m, elev_gain_m, avg_grade, polyline, effort_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -579,11 +681,18 @@ def rebuild(con, lookup=lambda lat, lon: None):
                 (sid, e["activity_id"], e["start_t"], e["end_t"], e["elapsed_s"], e["distance_m"],
                  e["avg_power"], e["avg_hr"], e["avg_cadence"], e["avg_speed"], rank))
         total += len(efforts)
+    for a_name, b_name, why in check_overlaps(con):
+        print(f"segments: CHECK overlap: {a_name} / {b_name} ({why})")
     # Same name twice (e.g. two climbs on one road): add the length to tell them apart.
     dupes = con.execute("SELECT name FROM segments GROUP BY name HAVING count(*) > 1").fetchall()
     for (name,) in dupes:
         con.execute("UPDATE segments SET name = name || ' (' || printf('%.1f', distance_m / 1000.0) || ' km)' "
                     "WHERE name = ?", (name,))
+    # Still the same (same road, same length): number them in the order you ride them.
+    for (name,) in con.execute("SELECT name FROM segments GROUP BY name HAVING count(*) > 1").fetchall():
+        ids = [r[0] for r in con.execute("SELECT id FROM segments WHERE name = ? ORDER BY start_lat, start_lon", (name,))]
+        for i, sid in enumerate(ids, 1):
+            con.execute("UPDATE segments SET name = name || ' #' || ? WHERE id = ?", (i, sid))
     con.commit()
     n = con.execute("SELECT count(*) FROM segments").fetchone()[0]
     print(f"segments: {n} segments, {total} efforts")
