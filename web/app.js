@@ -340,14 +340,45 @@ function drawMap(el, lines, world) {
       { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }).addTo(map);
   }
   let bounds;
-  for (const { pts, color, weight } of lines) {
+  for (const { pts, color, weight, arrows } of lines) {
     if (pts.length < 2) continue;
     const pl = L.polyline(pts, { color, weight: weight || 3 }).addTo(map);
     bounds = bounds ? bounds.extend(pl.getBounds()) : pl.getBounds();
+    if (arrows) directionMarks(map, pts, color);
   }
   if (bounds) map.fitBounds(bounds, { padding: [20, 20] });
   else map.setView([0, 0], 2);
   return map;
+}
+
+// Which way a segment goes: chevrons along the line (spaced on screen, so redrawn on zoom), and a
+// start dot and a chequered finish.
+function directionMarks(map, pts, color) {
+  const group = L.layerGroup().addTo(map);
+  const icon = (html, size) => L.divIcon({ className: "dir-mark", html, iconSize: [size, size], iconAnchor: [size / 2, size / 2] });
+  const draw = () => {
+    group.clearLayers();
+    const xy = pts.map(p => map.latLngToLayerPoint(p));
+    const gap = 90;
+    let next = gap / 2;
+    for (let i = 1, run = 0; i < xy.length; i++) {
+      const a = xy[i - 1], b = xy[i], len = a.distanceTo(b);
+      while (len && run + len >= next) {
+        const f = (next - run) / len, p = L.point(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f);
+        const deg = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
+        L.marker(map.layerPointToLatLng(p), { interactive: false, keyboard: false,
+          icon: icon(`<svg width="20" height="20" viewBox="-10 -10 20 20" style="transform:rotate(${deg}deg)"><circle r="9" fill="${color}" stroke="#fff" stroke-width="1.5"/><path d="M-2.5,-4.5 L3,0 L-2.5,4.5" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`, 20) }).addTo(group);
+        next += gap;
+      }
+      run += len;
+    }
+    L.marker(pts[0], { interactive: false, title: "Start",
+      icon: icon(`<span class="dir-start" style="border-color:${color}"></span>`, 14) }).addTo(group);
+    L.marker(pts[pts.length - 1], { interactive: false, title: "Finish",
+      icon: icon(`<span class="dir-finish"></span>`, 16) }).addTo(group);
+  };
+  map.on("zoomend viewreset", draw);
+  map.whenReady(draw);
 }
 
 function ridePage(id) {
@@ -841,7 +872,7 @@ function segmentPage(id) {
     <p class="legend-note">To give this segment a name, add it to <code>${s.world === "outdoor" ? "~/Library/Application Support/Ridelog/my-segments.json" : "segments.json"}</code> with
       <code>"world": "${esc(s.world)}", "start": [${s.start_lat.toFixed(6)}, ${s.start_lon.toFixed(6)}], "end": [${s.end_lat.toFixed(6)}, ${s.end_lon.toFixed(6)}]</code>
       and run <code>./ride.py rebuild-segments</code>.</p>`;
-  drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5 }], s.world);
+  drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5, arrows: true }], s.world);
   if ((s.kind === "climb" || s.kind === "descent") && best) climbProfile(s, best);
   const chron = [...efforts].reverse();
   lineChart(document.getElementById("c-seg"), [{ label: "Time", data: chron.map(e => ({ x: e.start_ts * 1000, y: e.elapsed_s })),
