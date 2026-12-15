@@ -1,0 +1,412 @@
+/* ridelog web app: reads rides.sqlite in the browser with sql.js. */
+"use strict";
+
+let db;
+const app = document.getElementById("app");
+const charts = [];
+let map;
+
+// ------------------------------------------------------------ units & formatting
+let imperial = localStorage.getItem("units") !== "metric";
+const unitsBtn = document.getElementById("units");
+function setUnitsLabel() { unitsBtn.textContent = imperial ? "mi / ft" : "km / m"; }
+unitsBtn.onclick = () => { imperial = !imperial; localStorage.setItem("units", imperial ? "imperial" : "metric"); setUnitsLabel(); route(); };
+setUnitsLabel();
+
+const fmt = {
+  dist: m => m == null ? "–" : imperial ? (m / 1609.344).toFixed(1) : (m / 1000).toFixed(1),
+  distU: () => imperial ? "mi" : "km",
+  elev: m => m == null ? "–" : Math.round(imperial ? m * 3.28084 : m).toLocaleString(),
+  elevU: () => imperial ? "ft" : "m",
+  speed: ms => ms == null ? "–" : (imperial ? ms * 2.236936 : ms * 3.6).toFixed(1),
+  speedU: () => imperial ? "mph" : "km/h",
+  temp: c => c == null ? "–" : imperial ? Math.round(c * 9 / 5 + 32) + "°F" : Math.round(c) + "°C",
+  dur(s) {
+    if (s == null) return "–";
+    s = Math.round(s);
+    const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), sec = s % 60;
+    return h ? `${h}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")}` : `${m}:${String(sec).padStart(2, "0")}`;
+  },
+  int: v => v == null ? "–" : Math.round(v).toLocaleString(),
+  date: ts => new Date(ts * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }),
+  dateTime: ts => new Date(ts * 1000).toLocaleString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }),
+  durLabel: d => d < 60 ? d + "s" : d < 3600 ? d / 60 + "m" : d / 3600 + "h",
+};
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function q(sql, params = []) {
+  const st = db.prepare(sql);
+  st.bind(params);
+  const out = [];
+  while (st.step()) out.push(st.getAsObject());
+  st.free();
+  return out;
+}
+const q1 = (sql, p) => q(sql, p)[0];
+
+// ------------------------------------------------------------ loading
+async function load() {
+  const SQL = await initSqlJs({ locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}` });
+  const res = await fetch("rides.sqlite", { cache: "no-cache" });
+  if (!res.ok) throw new Error(`Could not load rides.sqlite (HTTP ${res.status})`);
+  const total = +res.headers.get("content-length") || 0;
+  const reader = res.body.getReader();
+  const parts = []; let got = 0;
+  const label = document.getElementById("loading");
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value); got += value.length;
+    label.textContent = `Loading rides… ${(got / 1e6).toFixed(0)}${total ? " / " + (total / 1e6).toFixed(0) : ""} MB`;
+  }
+  const buf = new Uint8Array(got); let o = 0;
+  for (const p of parts) { buf.set(p, o); o += p.length; }
+  db = new SQL.Database(buf);
+  window.addEventListener("hashchange", route);
+  route();
+}
+
+function clear() {
+  while (charts.length) charts.pop().destroy();
+  if (map) { map.remove(); map = null; }
+  window.scrollTo(0, 0);
+}
+
+function route() {
+  if (!db) return;
+  clear();
+  const h = location.hash.replace(/^#\/?/, "").split("/");
+  document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on",
+    a.dataset.nav === (h[0] === "ride" || h[0] === "" ? "rides" : h[0] === "segment" ? "segments" : h[0])));
+  if (h[0] === "ride") return ridePage(+h[1]);
+  if (h[0] === "trends") return trendsPage();
+  if (h[0] === "segments") return segmentsPage();
+  if (h[0] === "segment") return segmentPage(+h[1]);
+  ridesPage();
+}
+
+// ------------------------------------------------------------ charts
+function lineChart(el, datasets, opts = {}) {
+  Chart.defaults.color = css("--muted");
+  Chart.defaults.borderColor = css("--line");
+  const c = new Chart(el, {
+    type: opts.type || "line",
+    data: { labels: opts.labels, datasets },
+    options: {
+      animation: false, responsive: true, maintainAspectRatio: false, parsing: opts.parsing ?? true,
+      interaction: { mode: "index", intersect: false },
+      plugins: { legend: { display: datasets.length > 1, labels: { boxWidth: 12 } }, tooltip: opts.tooltip || {},
+                 decimation: { enabled: !!opts.decimate, algorithm: "lttb", samples: 800 } },
+      elements: { point: { radius: opts.points ? 3 : 0 }, line: { borderWidth: 1.5 } },
+      scales: Object.assign({
+        x: opts.x || {},
+        y: Object.assign({ beginAtZero: opts.zero ?? false, title: { display: !!opts.yTitle, text: opts.yTitle } }, opts.y || {}),
+      }, opts.scales || {}),
+    },
+  });
+  charts.push(c);
+  return c;
+}
+
+// ------------------------------------------------------------ rides list
+function ridesPage() {
+  const years = q("SELECT DISTINCT strftime('%Y', start_ts, 'unixepoch', 'localtime') y FROM activities ORDER BY y DESC").map(r => r.y);
+  app.innerHTML = `
+    <div class="toolbar">
+      <select id="f-src"><option value="">All rides</option><option value="0">Outdoor</option><option value="1">Indoor (Zwift)</option></select>
+      <select id="f-year"><option value="">All years</option>${years.map(y => `<option>${y}</option>`).join("")}</select>
+      <input id="f-text" placeholder="Search titles" size="22">
+      <span class="count" id="count"></span>
+    </div>
+    <div class="scroll"><table><thead><tr>
+      <th>Date</th><th>Title</th><th></th><th class="num">Distance</th><th class="num">Time</th>
+      <th class="num">Elev</th><th class="num">Speed</th><th class="num">Avg W</th><th class="num">NP</th><th class="num">HR</th>
+    </tr></thead><tbody id="rows"></tbody></table></div>`;
+  const f = JSON.parse(sessionStorage.getItem("rideFilter") || "{}");
+  ["src", "year", "text"].forEach(k => { if (f[k]) document.getElementById("f-" + k).value = f[k]; });
+  const render = () => {
+    const src = document.getElementById("f-src").value, year = document.getElementById("f-year").value,
+      text = document.getElementById("f-text").value.trim();
+    sessionStorage.setItem("rideFilter", JSON.stringify({ src, year, text }));
+    const where = [], p = [];
+    if (src !== "") { where.push("indoor = ?"); p.push(+src); }
+    if (year) { where.push("strftime('%Y', start_ts, 'unixepoch', 'localtime') = ?"); p.push(year); }
+    if (text) { where.push("title LIKE ?"); p.push(`%${text}%`); }
+    const rows = q(`SELECT id, start_ts, title, source, distance_m, moving_s, ascent_m, avg_speed, avg_power, np, avg_hr
+      FROM activities ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY start_ts DESC`, p);
+    const tot = rows.reduce((a, r) => (a.d += r.distance_m || 0, a.t += r.moving_s || 0, a), { d: 0, t: 0 });
+    document.getElementById("count").textContent =
+      `${rows.length} rides · ${fmt.dist(tot.d)} ${fmt.distU()} · ${Math.round(tot.t / 3600)} h`;
+    document.getElementById("rows").innerHTML = rows.map(r => `<tr data-id="${r.id}">
+      <td>${fmt.date(r.start_ts)}</td><td class="title">${esc(r.title)}</td>
+      <td><span class="badge ${r.source}">${r.source === "zwift" ? "Zwift" : "Garmin"}</span></td>
+      <td class="num">${fmt.dist(r.distance_m)} ${fmt.distU()}</td><td class="num">${fmt.dur(r.moving_s)}</td>
+      <td class="num">${fmt.elev(r.ascent_m)} ${fmt.elevU()}</td><td class="num">${fmt.speed(r.avg_speed)}</td>
+      <td class="num">${fmt.int(r.avg_power)}</td><td class="num">${fmt.int(r.np)}</td><td class="num">${fmt.int(r.avg_hr)}</td></tr>`).join("");
+  };
+  document.querySelectorAll(".toolbar select, .toolbar input").forEach(el => el.oninput = render);
+  document.getElementById("rows").onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/ride/" + tr.dataset.id; };
+  render();
+}
+
+// ------------------------------------------------------------ one ride
+function drawMap(el, lines, indoor) {
+  map = L.map(el, { zoomSnap: 0.25 });
+  if (!indoor) {
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+      { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }).addTo(map);
+  }
+  let bounds;
+  for (const { pts, color, weight } of lines) {
+    if (pts.length < 2) continue;
+    const pl = L.polyline(pts, { color, weight: weight || 3 }).addTo(map);
+    bounds = bounds ? bounds.extend(pl.getBounds()) : pl.getBounds();
+  }
+  if (bounds) map.fitBounds(bounds, { padding: [20, 20] });
+  else map.setView([0, 0], 2);
+  return map;
+}
+
+function ridePage(id) {
+  const a = q1("SELECT * FROM activities WHERE id = ?", [id]);
+  if (!a) { app.innerHTML = "<p>Ride not found.</p>"; return; }
+  const recs = q("SELECT t, lat_e6, lon_e6, alt_dm, dist_m, speed_cms, power, cadence, hr, temp FROM records WHERE activity_id = ? ORDER BY t", [id]);
+  const laps = q("SELECT * FROM laps WHERE activity_id = ? ORDER BY idx", [id]);
+  const bests = q("SELECT duration_s, watts FROM power_bests WHERE activity_id = ? ORDER BY duration_s", [id]);
+  const efforts = q(`SELECT e.*, s.name, s.kind, s.id sid, s.effort_count FROM segment_efforts e JOIN segments s ON s.id = e.segment_id
+                     WHERE e.activity_id = ? ORDER BY e.start_t`, [id]);
+  const devices = q("SELECT DISTINCT manufacturer, product, device_type FROM devices WHERE activity_id = ? AND manufacturer IS NOT NULL", [id]);
+  const stat = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
+  const hasGps = a.has_gps;
+  app.innerHTML = `
+    <h1>${esc(a.title)}</h1>
+    <div class="sub">${fmt.dateTime(a.start_ts)} · <span class="badge ${a.source}">${a.source === "zwift" ? "Zwift" : "Garmin"}</span>
+      ${a.indoor ? esc(a.world.replace(/-/g, " ")) : ""} · ${esc(a.device_product || "")}</div>
+    <div class="stats">
+      ${stat(fmt.dist(a.distance_m) + " " + fmt.distU(), "Distance")}
+      ${stat(fmt.dur(a.moving_s), "Moving time")}
+      ${stat(fmt.elev(a.ascent_m) + " " + fmt.elevU(), "Elevation gain")}
+      ${stat(fmt.speed(a.avg_speed) + " " + fmt.speedU(), "Avg speed")}
+      ${a.has_power ? stat(fmt.int(a.avg_power) + " W", "Avg power") + stat(fmt.int(a.np) + " W", "Normalized power") + stat(fmt.int(a.work_kj) + " kJ", "Work") : ""}
+      ${a.avg_hr ? stat(fmt.int(a.avg_hr) + " bpm", "Avg heart rate") : ""}
+      ${a.avg_cadence ? stat(fmt.int(a.avg_cadence) + " rpm", "Avg cadence") : ""}
+      ${a.avg_temp != null ? stat(fmt.temp(a.avg_temp), "Avg temp") : ""}
+      ${a.calories ? stat(fmt.int(a.calories), "Calories") : ""}
+    </div>
+    ${hasGps ? `<div id="map" class="map"></div>${a.indoor ? '<div class="legend-note">Zwift route in virtual coordinates (no base map).</div>' : ""}` : ""}
+    <h2>Ride data</h2>
+    <div class="panel"><div class="chart tall"><canvas id="c-ride"></canvas></div>
+      <div class="legend-note">Click legend items to show or hide a line.</div></div>
+    ${bests.length ? `<h2>Best power</h2><div class="panel"><div class="chart"><canvas id="c-bests"></canvas></div></div>` : ""}
+    ${efforts.length ? `<h2>Segments</h2><div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Time</th>
+      <th class="num">Speed</th><th class="num">Avg W</th><th class="num">HR</th><th class="num">Rank</th></tr></thead><tbody id="efforts">
+      ${efforts.map(e => `<tr data-sid="${e.sid}"><td class="title">${esc(e.name)}</td><td><span class="badge ${e.kind}">${e.kind}</span></td>
+        <td class="num">${fmt.dur(e.elapsed_s)}</td><td class="num">${fmt.speed(e.avg_speed)} ${fmt.speedU()}</td>
+        <td class="num">${fmt.int(e.avg_power)}</td><td class="num">${fmt.int(e.avg_hr)}</td>
+        <td class="num">${e.rank === 1 ? '<span class="badge pr">PR</span> ' : ""}${e.rank} / ${e.effort_count}</td></tr>`).join("")}
+      </tbody></table></div>` : ""}
+    ${laps.length > 1 ? `<h2>Laps</h2><div class="scroll"><table><thead><tr><th>#</th><th class="num">Time</th><th class="num">Distance</th>
+      <th class="num">Speed</th><th class="num">Avg W</th><th class="num">Max W</th><th class="num">HR</th><th class="num">Cadence</th></tr></thead><tbody>
+      ${laps.map(l => `<tr><td>${l.idx + 1}</td><td class="num">${fmt.dur(l.timer_s)}</td><td class="num">${fmt.dist(l.distance_m)} ${fmt.distU()}</td>
+        <td class="num">${fmt.speed(l.avg_speed)}</td><td class="num">${fmt.int(l.avg_power)}</td><td class="num">${fmt.int(l.max_power)}</td>
+        <td class="num">${fmt.int(l.avg_hr)}</td><td class="num">${fmt.int(l.avg_cadence)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+    ${devices.length ? `<p class="legend-note">Devices: ${devices.map(d => esc([d.manufacturer, d.product !== "None" ? d.product : "", d.device_type !== "None" ? d.device_type : ""].filter(Boolean).join(" "))).join(" · ")}</p>` : ""}`;
+
+  if (hasGps) {
+    const pts = recs.filter(r => r.lat_e6 != null).map(r => [r.lat_e6 / 1e6, r.lon_e6 / 1e6]);
+    drawMap(document.getElementById("map"), [{ pts, color: css("--accent") }], a.indoor);
+  }
+  const ds = [];
+  const series = (key, scale, label, color, axis, hidden) => {
+    if (!recs.some(r => r[key] != null && r[key] !== 0)) return;
+    ds.push({ label, data: recs.map(r => ({ x: r.t, y: r[key] == null ? null : r[key] * scale })), borderColor: color,
+      backgroundColor: color, yAxisID: axis, hidden, spanGaps: 10 });
+  };
+  series("power", 1, "Power (W)", css("--power"), "y");
+  series("hr", 1, "Heart rate", css("--hr"), "y");
+  series("cadence", 1, "Cadence", css("--cad"), "y", !!a.has_power);
+  series("speed_cms", imperial ? 0.02236936 : 0.036, `Speed (${fmt.speedU()})`, css("--speed"), "y", !!a.has_power);
+  series("alt_dm", imperial ? 0.328084 : 0.1, `Elevation (${fmt.elevU()})`, css("--alt"), "y2");
+  if (ds.length) {
+    const alt = ds.find(d => d.yAxisID === "y2");
+    if (alt) { alt.fill = "origin"; alt.backgroundColor = css("--alt") + "33"; alt.borderWidth = 1; alt.order = 10; }
+    lineChart(document.getElementById("c-ride"), ds, {
+      parsing: false, decimate: true,
+      x: { type: "linear", ticks: { callback: v => fmt.dur(v), maxTicksLimit: 10 }, min: 0, max: recs.at(-1).t },
+      scales: { y2: { position: "right", grid: { display: false } } },
+      tooltip: { callbacks: { title: it => fmt.dur(it[0].parsed.x) } },
+    });
+  }
+  if (bests.length) {
+    const allTime = Object.fromEntries(q("SELECT duration_s, max(watts) w FROM power_bests GROUP BY duration_s").map(r => [r.duration_s, r.w]));
+    lineChart(document.getElementById("c-bests"), [
+      { label: "This ride", data: bests.map(b => Math.round(b.watts)), borderColor: css("--power"), backgroundColor: css("--power") },
+      { label: "All-time best", data: bests.map(b => Math.round(allTime[b.duration_s])), borderColor: css("--muted"), backgroundColor: css("--muted"), borderDash: [4, 4] },
+    ], { labels: bests.map(b => fmt.durLabel(b.duration_s)), points: true, yTitle: "W" });
+  }
+  const et = document.getElementById("efforts");
+  if (et) et.onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/segment/" + tr.dataset.sid; };
+}
+
+// ------------------------------------------------------------ trends
+function weekStart(ts) {
+  const d = new Date(ts * 1000); d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - (d.getDay() + 6) % 7);
+  return d.getTime();
+}
+const ymd = ms => new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "2-digit" });
+
+function trendsPage() {
+  app.innerHTML = `
+    <h1>Trends</h1>
+    <div class="toolbar"><select id="range"><option value="52">Last 12 months</option><option value="104">Last 2 years</option>
+      <option value="0">All time</option></select>
+      <select id="metric"><option value="hours">Hours per week</option><option value="dist">Distance per week</option></select></div>
+    <div class="panel"><div class="chart tall"><canvas id="c-weekly"></canvas></div></div>
+    <h2>FTP estimate</h2>
+    <div class="panel"><div class="chart"><canvas id="c-ftp"></canvas></div>
+      <div class="legend-note">95% of your best 20-minute power in the 90 days before each point. Only rides with power count.</div></div>
+    <h2>Best power curve</h2>
+    <div class="panel"><div class="chart"><canvas id="c-curve"></canvas></div></div>
+    <h2>Best efforts over time</h2>
+    <div class="panel"><div class="chart tall"><canvas id="c-bests-time"></canvas></div>
+      <div class="legend-note">Best of each month.</div></div>`;
+  const acts = q("SELECT start_ts, moving_s, distance_m, indoor FROM activities ORDER BY start_ts");
+  const drawWeekly = () => {
+    charts.filter(c => c.canvas.id === "c-weekly").forEach(c => { c.destroy(); charts.splice(charts.indexOf(c), 1); });
+    const weeks = +document.getElementById("range").value, metric = document.getElementById("metric").value;
+    const now = weekStart(Date.now() / 1000);
+    const first = weeks ? now - (weeks - 1) * 7 * 864e5 : weekStart(acts[0].start_ts);
+    const keys = []; for (let w = first; w <= now; w += 7 * 864e5) keys.push(weekStart(w / 1000 + 43200));
+    const idx = Object.fromEntries(keys.map((k, i) => [k, i]));
+    const out = [new Array(keys.length).fill(0), new Array(keys.length).fill(0)];
+    for (const r of acts) {
+      const i = idx[weekStart(r.start_ts)];
+      if (i == null) continue;
+      out[r.indoor][i] += metric === "hours" ? (r.moving_s || 0) / 3600 : (r.distance_m || 0) / (imperial ? 1609.344 : 1000);
+    }
+    const round = v => Math.round(v * 10) / 10;
+    lineChart(document.getElementById("c-weekly"), [
+      { label: "Outdoor", data: out[0].map(round), backgroundColor: css("--garmin"), stack: "s" },
+      { label: "Indoor (Zwift)", data: out[1].map(round), backgroundColor: css("--zwift"), stack: "s" },
+    ], { type: "bar", labels: keys.map(ymd), zero: true, yTitle: metric === "hours" ? "hours" : fmt.distU(),
+         x: { stacked: true, ticks: { maxTicksLimit: 14 } }, y: { stacked: true } });
+  };
+  document.getElementById("range").oninput = drawWeekly;
+  document.getElementById("metric").oninput = drawWeekly;
+  drawWeekly();
+
+  // FTP estimate: sample every 7 days from the first ride with power
+  const b20 = q(`SELECT a.start_ts, b.watts FROM power_bests b JOIN activities a ON a.id = b.activity_id
+                 WHERE b.duration_s = 1200 ORDER BY a.start_ts`);
+  if (b20.length) {
+    const pts = [];
+    for (let t = b20[0].start_ts; t <= Date.now() / 1000 + 86400 * 7; t += 7 * 86400) {
+      const win = b20.filter(r => r.start_ts <= t && r.start_ts > t - 90 * 86400);
+      if (win.length) pts.push({ x: t * 1000, y: Math.round(0.95 * Math.max(...win.map(r => r.watts))) });
+    }
+    lineChart(document.getElementById("c-ftp"), [{ label: "FTP estimate (W)", data: pts, borderColor: css("--power"), backgroundColor: css("--power"), stepped: true }],
+      { parsing: false, x: { type: "linear", ticks: { callback: v => ymd(v), maxTicksLimit: 10 } }, yTitle: "W",
+        tooltip: { callbacks: { title: it => ymd(it[0].parsed.x) } } });
+  }
+
+  // Power curve: all time vs last 90 days vs last 365 days
+  const nowS = Date.now() / 1000;
+  const curve = since => Object.fromEntries(q(`SELECT duration_s, max(watts) w FROM power_bests b JOIN activities a ON a.id = b.activity_id
+      WHERE a.start_ts >= ? GROUP BY duration_s`, [since]).map(r => [r.duration_s, Math.round(r.w)]));
+  const durs = q("SELECT DISTINCT duration_s d FROM power_bests ORDER BY d").map(r => r.d);
+  const all = curve(0), y1 = curve(nowS - 365 * 86400), d90 = curve(nowS - 90 * 86400);
+  lineChart(document.getElementById("c-curve"), [
+    { label: "All time", data: durs.map(d => all[d] ?? null), borderColor: css("--muted"), backgroundColor: css("--muted") },
+    { label: "Last 12 months", data: durs.map(d => y1[d] ?? null), borderColor: css("--cad"), backgroundColor: css("--cad") },
+    { label: "Last 90 days", data: durs.map(d => d90[d] ?? null), borderColor: css("--power"), backgroundColor: css("--power") },
+  ], { labels: durs.map(fmt.durLabel), points: true, yTitle: "W" });
+
+  // Monthly bests for 5s / 1m / 5m / 20m
+  const monthly = q(`SELECT strftime('%Y-%m', a.start_ts, 'unixepoch', 'localtime') m, b.duration_s d, max(b.watts) w
+      FROM power_bests b JOIN activities a ON a.id = b.activity_id WHERE b.duration_s IN (5, 60, 300, 1200) GROUP BY m, d ORDER BY m`);
+  const months = [...new Set(monthly.map(r => r.m))];
+  const colors = { 5: css("--hr"), 60: css("--accent"), 300: css("--cad"), 1200: css("--power") };
+  lineChart(document.getElementById("c-bests-time"), [5, 60, 300, 1200].map(d => ({
+    label: fmt.durLabel(d), borderColor: colors[d], backgroundColor: colors[d], spanGaps: true,
+    data: months.map(m => { const r = monthly.find(x => x.m === m && x.d === d); return r ? Math.round(r.w) : null; }),
+  })), { labels: months, points: true, yTitle: "W", y: { type: "logarithmic" } });
+}
+
+// ------------------------------------------------------------ segments
+function segmentsPage() {
+  const worlds = q("SELECT DISTINCT world FROM segments ORDER BY world = 'outdoor' DESC, world").map(r => r.world);
+  app.innerHTML = `
+    <h1>Segments</h1>
+    <div class="sub">Climbs and sprints found on routes you have ridden more than once, plus named segments from <code>segments.json</code>.</div>
+    <div class="toolbar">
+      <select id="s-world">${worlds.map(w => `<option value="${esc(w)}">${w === "outdoor" ? "Outdoor" : "Zwift: " + esc(w.replace(/-/g, " "))}</option>`).join("")}</select>
+      <select id="s-kind"><option value="">Climbs and sprints</option><option value="climb">Climbs</option><option value="sprint">Sprints</option></select>
+      <span class="count" id="s-count"></span>
+    </div>
+    <div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Distance</th><th class="num">Grade</th>
+      <th class="num">Efforts</th><th class="num">Best</th><th class="num">Last ridden</th></tr></thead><tbody id="s-rows"></tbody></table></div>`;
+  const saved = JSON.parse(sessionStorage.getItem("segFilter") || "{}");
+  if (saved.world && worlds.includes(saved.world)) document.getElementById("s-world").value = saved.world;
+  if (saved.kind) document.getElementById("s-kind").value = saved.kind;
+  const render = () => {
+    const world = document.getElementById("s-world").value, kind = document.getElementById("s-kind").value;
+    sessionStorage.setItem("segFilter", JSON.stringify({ world, kind }));
+    const rows = q(`SELECT s.*, min(e.elapsed_s) best, max(a.start_ts) last FROM segments s
+        JOIN segment_efforts e ON e.segment_id = s.id JOIN activities a ON a.id = e.activity_id
+        WHERE s.world = ? ${kind ? "AND (s.kind = ? OR s.kind = 'custom')" : ""} GROUP BY s.id
+        ORDER BY s.origin = 'named' DESC, s.effort_count DESC`, kind ? [world, kind] : [world]);
+    document.getElementById("s-count").textContent = `${rows.length} segments`;
+    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}</td>
+      <td><span class="badge ${s.kind}">${s.kind}</span></td><td class="num">${fmt.dist(s.distance_m)} ${fmt.distU()}</td>
+      <td class="num">${s.avg_grade == null ? "–" : s.avg_grade.toFixed(1) + "%"}</td><td class="num">${s.effort_count}</td>
+      <td class="num">${fmt.dur(s.best)}</td><td class="num">${fmt.date(s.last)}</td></tr>`).join("");
+  };
+  document.getElementById("s-world").oninput = render;
+  document.getElementById("s-kind").oninput = render;
+  document.getElementById("s-rows").onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/segment/" + tr.dataset.id; };
+  render();
+}
+
+function segmentPage(id) {
+  const s = q1("SELECT * FROM segments WHERE id = ?", [id]);
+  if (!s) { app.innerHTML = "<p>Segment not found. Segment numbers change when segments are rebuilt.</p>"; return; }
+  const efforts = q(`SELECT e.*, a.start_ts, a.title FROM segment_efforts e JOIN activities a ON a.id = e.activity_id
+                     WHERE e.segment_id = ? ORDER BY a.start_ts DESC`, [id]);
+  const best = efforts.reduce((b, e) => e.elapsed_s < b.elapsed_s ? e : b, efforts[0]);
+  app.innerHTML = `
+    <h1>${esc(s.name)}</h1>
+    <div class="sub"><span class="badge ${s.kind}">${s.kind}</span> ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}
+      · ${s.origin === "named" ? "named in segments.json" : "found automatically"}</div>
+    <div class="stats">
+      <div class="stat"><b>${fmt.dist(s.distance_m)} ${fmt.distU()}</b><span>Distance</span></div>
+      <div class="stat"><b>${s.avg_grade == null ? "–" : s.avg_grade.toFixed(1) + "%"}</b><span>Avg grade</span></div>
+      <div class="stat"><b>${fmt.elev(s.elev_gain_m)} ${fmt.elevU()}</b><span>Elevation gain</span></div>
+      <div class="stat"><b>${efforts.length}</b><span>Efforts</span></div>
+      <div class="stat"><b>${best ? fmt.dur(best.elapsed_s) : "–"}</b><span>Best time</span></div>
+    </div>
+    <div id="map" class="map"></div>
+    <h2>Time on this segment</h2>
+    <div class="panel"><div class="chart"><canvas id="c-seg"></canvas></div></div>
+    <h2>All efforts</h2>
+    <div class="scroll"><table><thead><tr><th>Date</th><th>Ride</th><th class="num">Time</th><th class="num">Speed</th>
+      <th class="num">Avg W</th><th class="num">HR</th><th class="num">Cadence</th><th class="num">Rank</th></tr></thead><tbody id="e-rows">
+      ${efforts.map(e => `<tr data-id="${e.activity_id}"><td>${fmt.date(e.start_ts)}</td><td class="title">${esc(e.title)}</td>
+        <td class="num">${fmt.dur(e.elapsed_s)}</td><td class="num">${fmt.speed(e.avg_speed)} ${fmt.speedU()}</td>
+        <td class="num">${fmt.int(e.avg_power)}</td><td class="num">${fmt.int(e.avg_hr)}</td><td class="num">${fmt.int(e.avg_cadence)}</td>
+        <td class="num">${e.rank === 1 ? '<span class="badge pr">PR</span>' : e.rank}</td></tr>`).join("")}</tbody></table></div>
+    <p class="legend-note">To give this segment a name, add it to <code>segments.json</code> with
+      <code>"world": "${esc(s.world)}", "start": [${s.start_lat.toFixed(6)}, ${s.start_lon.toFixed(6)}], "end": [${s.end_lat.toFixed(6)}, ${s.end_lon.toFixed(6)}]</code>
+      and run <code>./ride.py rebuild-segments</code>.</p>`;
+  drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5 }], s.world !== "outdoor");
+  const chron = [...efforts].reverse();
+  lineChart(document.getElementById("c-seg"), [{ label: "Time", data: chron.map(e => ({ x: e.start_ts * 1000, y: e.elapsed_s })),
+      borderColor: css("--accent"), backgroundColor: css("--accent"), showLine: false }],
+    { parsing: false, points: true, x: { type: "linear", ticks: { callback: v => ymd(v), maxTicksLimit: 8 } },
+      y: { reverse: true, ticks: { callback: v => fmt.dur(v) } },
+      tooltip: { callbacks: { title: it => ymd(it[0].parsed.x), label: it => fmt.dur(it.parsed.y) } } });
+  document.getElementById("e-rows").onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/ride/" + tr.dataset.id; };
+}
+
+load().catch(e => { app.innerHTML = `<p class="loading">${esc(e.message)}</p>`; console.error(e); });

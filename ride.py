@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+"""ridelog: import .fit rides into one SQLite database and serve the web app.
+
+Commands:
+  ride.py sync                          download new rides from Garmin's Personal API, then import
+  ride.py import [FOLDER_OR_FILE ...]   add new rides (skips files already imported, by SHA-256)
+  ride.py rebuild-segments              recompute segments and efforts from the database only
+  ride.py serve [--port 8000]           open the app locally at http://localhost:8000
+"""
+import argparse
+import datetime as dt
+import hashlib
+import json
+import math
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+import fitdecode
+
+import segments
+
+ROOT = Path(__file__).resolve().parent
+DB_PATH = ROOT / "data" / "rides.sqlite"
+# Where original .fit files live. Point RIDELOG_FIT_DIR at an iCloud Drive folder to keep
+# them there, e.g. ~/Library/Mobile Documents/com~apple~CloudDocs/Rides
+FIT_DIR = Path(os.environ.get("RIDELOG_FIT_DIR", ROOT / "data" / "raw")).expanduser()
+
+SEMI = 180.0 / 2**31
+POWER_DURATIONS = [1, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS files (
+  sha256 TEXT PRIMARY KEY,
+  path TEXT NOT NULL,
+  size_bytes INTEGER,
+  imported_at TEXT NOT NULL,
+  status TEXT NOT NULL,            -- imported | duplicate | skipped | error
+  activity_id INTEGER,             -- the activity this file became (or duplicates)
+  note TEXT
+);
+CREATE TABLE IF NOT EXISTS activities (
+  id INTEGER PRIMARY KEY,
+  file_sha256 TEXT NOT NULL REFERENCES files(sha256),
+  source TEXT NOT NULL,            -- zwift | garmin (from the recording device)
+  indoor INTEGER NOT NULL,         -- 1 for virtual/indoor rides
+  world TEXT,                      -- outdoor, or the Zwift world (watopia, london, ...)
+  title TEXT,
+  sport TEXT, sub_sport TEXT,
+  start_time TEXT NOT NULL,        -- UTC, ISO 8601
+  start_ts INTEGER NOT NULL,       -- unix seconds
+  elapsed_s REAL, moving_s REAL, distance_m REAL,
+  ascent_m REAL, descent_m REAL,
+  avg_speed REAL, max_speed REAL,  -- m/s
+  avg_power REAL, max_power REAL, np REAL, work_kj REAL,
+  avg_hr REAL, max_hr REAL,
+  avg_cadence REAL, max_cadence REAL,
+  calories REAL, avg_temp REAL,
+  start_lat REAL, start_lon REAL,
+  min_lat REAL, min_lon REAL, max_lat REAL, max_lon REAL,
+  device_manufacturer TEXT, device_product TEXT,
+  has_gps INTEGER, has_power INTEGER, has_hr INTEGER,
+  extra TEXT                       -- JSON: every other session/file_id field
+);
+CREATE INDEX IF NOT EXISTS activities_start ON activities(start_ts);
+CREATE TABLE IF NOT EXISTS records (
+  -- Stored as scaled integers to keep the file small enough for the browser;
+  -- the records_v view gives the same data in plain units.
+  activity_id INTEGER NOT NULL,
+  t INTEGER NOT NULL,              -- seconds since the activity start
+  lat_e6 INTEGER, lon_e6 INTEGER,  -- degrees x 1e6
+  alt_dm INTEGER,                  -- altitude, decimetres
+  dist_m INTEGER,                  -- distance from start, metres
+  speed_cms INTEGER,               -- speed, cm/s
+  power INTEGER, cadence INTEGER, hr INTEGER,
+  temp INTEGER,                    -- deg C
+  lr_balance INTEGER,              -- right leg %, when the meter reports it
+  extra TEXT,                      -- JSON: other non-empty record fields
+  PRIMARY KEY (activity_id, t)
+) WITHOUT ROWID;
+CREATE VIEW IF NOT EXISTS records_v AS
+  SELECT activity_id, t, lat_e6/1e6 AS lat, lon_e6/1e6 AS lon, alt_dm/10.0 AS alt, dist_m AS dist,
+         speed_cms/100.0 AS speed, power, cadence, hr, temp, lr_balance, extra FROM records;
+CREATE TABLE IF NOT EXISTS laps (
+  activity_id INTEGER NOT NULL,
+  idx INTEGER NOT NULL,
+  start_time TEXT, elapsed_s REAL, timer_s REAL, distance_m REAL,
+  avg_power REAL, max_power REAL, avg_hr REAL, max_hr REAL,
+  avg_cadence REAL, avg_speed REAL, ascent_m REAL, trigger TEXT,
+  extra TEXT,
+  PRIMARY KEY (activity_id, idx)
+);
+CREATE TABLE IF NOT EXISTS devices (
+  activity_id INTEGER NOT NULL,
+  idx INTEGER NOT NULL,
+  device_index TEXT, manufacturer TEXT, product TEXT, serial_number TEXT,
+  software_version TEXT, device_type TEXT, source_type TEXT, battery_status TEXT,
+  extra TEXT,
+  PRIMARY KEY (activity_id, idx)
+);
+CREATE TABLE IF NOT EXISTS power_bests (
+  activity_id INTEGER NOT NULL,
+  duration_s INTEGER NOT NULL,
+  watts REAL NOT NULL,
+  PRIMARY KEY (activity_id, duration_s)
+);
+"""
+
+
+# ---------------------------------------------------------------- helpers
+
+def jsonable(v):
+    if isinstance(v, (dt.datetime, dt.date, dt.time)):
+        return v.isoformat()
+    if isinstance(v, tuple):
+        v = [jsonable(x) for x in v]
+        return None if all(x is None for x in v) else v
+    if isinstance(v, bytes):
+        return v.hex()
+    if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
+        return None
+    return v
+
+
+def fields_of(msg):
+    out = {}
+    for f in msg.fields:
+        if f.name.startswith("unknown_"):
+            continue
+        v = jsonable(f.value)
+        if v is not None:
+            out[f.name] = v
+    return out
+
+
+def pick(d, *names):
+    for n in names:
+        v = d.get(n)
+        if v is not None:
+            return v
+    return None
+
+
+def nz(v):
+    """Zero means 'no sensor' for HR and similar fields in Zwift files."""
+    return None if v in (0, None) else v
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def to_ts(v):
+    if isinstance(v, str):
+        v = dt.datetime.fromisoformat(v)
+    if v.tzinfo is None:
+        v = v.replace(tzinfo=dt.timezone.utc)
+    return int(v.timestamp())
+
+
+ZWIFT_WORLDS = {  # approximate centre of each Zwift map's virtual coordinates
+    "watopia": (-11.64, 166.95), "makuri-islands": (-10.75, 165.84),
+    "france": (-21.69, 166.19), "london": (51.50, -0.11), "new-york": (40.78, -73.96),
+    "richmond": (37.54, -77.43), "innsbruck": (47.27, 11.40), "yorkshire": (53.99, -1.55),
+    "paris": (48.86, 2.30), "scotland": (55.63, -5.23), "bologna": (44.49, 11.33),
+    "crit-city": (-10.38, 165.80),
+}
+
+
+def zwift_world(lat, lon, title):
+    t = (title or "").lower()
+    for w in ZWIFT_WORLDS:
+        if " in " + w.replace("-", " ") in t:
+            return w
+    if lat is None:
+        return "zwift"
+    best = min(ZWIFT_WORLDS, key=lambda w: segments.dist_m(lat, lon, *ZWIFT_WORLDS[w]))
+    return best if segments.dist_m(lat, lon, *ZWIFT_WORLDS[best]) < 60_000 else "zwift"
+
+
+def load_sidecar_titles(folder):
+    """Ride titles from sidecar files: manifest.json (the Dec 2026 export, keyed by sha256)
+    and titles.json (written by `sync`, keyed by file name)."""
+    titles = {}
+    for m in folder.rglob("titles.json"):
+        try:
+            titles.update(json.loads(m.read_text()))
+        except Exception:
+            pass
+    for m in folder.rglob("manifest.json"):
+        try:
+            for row in json.loads(m.read_text()):
+                if row.get("sha256") and row.get("title"):
+                    titles[row["sha256"]] = row["title"]
+        except Exception:
+            pass
+    return titles
+
+
+# ---------------------------------------------------------------- parsing
+
+def parse_fit(path):
+    msgs = {"file_id": [], "session": [], "lap": [], "record": [], "device_info": []}
+    with fitdecode.FitReader(str(path), check_crc=fitdecode.CrcCheck.WARN,
+                             error_handling=fitdecode.ErrorHandling.WARN) as r:
+        for frame in r:
+            if isinstance(frame, fitdecode.FitDataMessage) and frame.name in msgs:
+                msgs[frame.name].append(fields_of(frame))
+    return msgs
+
+
+def resample_1s(times, values, max_gap=5):
+    """1-second series; gaps up to max_gap s are held, longer gaps count as 0 (stopped)."""
+    if not times:
+        return []
+    t0 = times[0]
+    out = [0.0] * (times[-1] - t0 + 1)
+    for i, (t, v) in enumerate(zip(times, values)):
+        nxt = times[i + 1] if i + 1 < len(times) else t + 1
+        hold = min(nxt - t, max_gap)
+        for k in range(t - t0, t - t0 + hold):
+            out[k] = v
+    return out
+
+
+def best_averages(series, durations):
+    n = len(series)
+    if n == 0:
+        return {}
+    pref = [0.0]
+    for v in series:
+        pref.append(pref[-1] + v)
+    res = {}
+    for d in durations:
+        if d > n:
+            break
+        res[d] = max(pref[i + d] - pref[i] for i in range(n - d + 1)) / d
+    return res
+
+
+def normalized_power(p1s):
+    if len(p1s) < 30:
+        return None
+    pref = [0.0]
+    for v in p1s:
+        pref.append(pref[-1] + v)
+    rolled = [(pref[i + 30] - pref[i]) / 30 for i in range(len(p1s) - 29)]
+    return (sum(x ** 4 for x in rolled) / len(rolled)) ** 0.25
+
+
+RECORD_CORE = {"timestamp", "position_lat", "position_long", "altitude", "enhanced_altitude",
+               "distance", "speed", "enhanced_speed", "power", "cadence", "heart_rate",
+               "temperature", "left_right_balance"}
+
+
+def build_activity(msgs, title_hint):
+    fid = msgs["file_id"][0] if msgs["file_id"] else {}
+    ses = msgs["session"][0] if msgs["session"] else {}
+    recs = [r for r in msgs["record"] if r.get("timestamp")]
+    if not recs:
+        raise ValueError("no records")
+    manufacturer = str(fid.get("manufacturer") or "")
+    product = str(pick(fid, "garmin_product", "product_name", "product") or "")
+    source = "zwift" if manufacturer == "zwift" else "garmin"
+    sub_sport = ses.get("sub_sport")
+    indoor = int(source == "zwift" or sub_sport in ("virtual_activity", "indoor_cycling"))
+
+    start_ts = to_ts(ses.get("start_time") or recs[0]["timestamp"])
+    rows, seen = [], set()
+    for r in recs:
+        t = to_ts(r["timestamp"]) - start_ts
+        if t in seen or t < 0:
+            continue
+        seen.add(t)
+        lat, lon = r.get("position_lat"), r.get("position_long")
+        lat = lat * SEMI if lat not in (None, 0) else None
+        lon = lon * SEMI if lon not in (None, 0) and lat is not None else None
+        if lon is None:
+            lat = None
+        lrb = r.get("left_right_balance")
+        if isinstance(lrb, int):
+            lrb = (lrb & 0x7F) if lrb & 0x80 else None
+        extra = {k: v for k, v in r.items() if k not in RECORD_CORE and v not in (0, 0.0, "", [])}
+        rows.append(dict(
+            t=t, lat=lat, lon=lon,
+            alt=pick(r, "enhanced_altitude", "altitude"),
+            dist=r.get("distance"),
+            speed=pick(r, "enhanced_speed", "speed"),
+            power=r.get("power"), cadence=r.get("cadence"),
+            hr=nz(r.get("heart_rate")), temp=r.get("temperature"),
+            lr_balance=lrb if isinstance(lrb, (int, float)) else None,
+            extra=json.dumps(extra, separators=(",", ":")) if extra else None,
+        ))
+    rows.sort(key=lambda x: x["t"])
+
+    has_power = any(x["power"] for x in rows)
+    has_hr = any(x["hr"] for x in rows)
+    gps = [(x["lat"], x["lon"]) for x in rows if x["lat"] is not None]
+
+    p_times = [x["t"] for x in rows if x["power"] is not None]
+    p_vals = [x["power"] for x in rows if x["power"] is not None]
+    p1s = resample_1s(p_times, p_vals) if has_power else []
+    bests = best_averages(p1s, POWER_DURATIONS) if p1s else {}
+
+    world = "outdoor"
+    if indoor:
+        world = zwift_world(gps[0][0] if gps else None, gps[0][1] if gps else None, title_hint)
+
+    def avg(key):
+        vals = [x[key] for x in rows if x[key] is not None]
+        return sum(vals) / len(vals) if vals else None
+
+    def mx(key):
+        vals = [x[key] for x in rows if x[key] is not None]
+        return max(vals) if vals else None
+
+    core_ses = {"start_time", "total_elapsed_time", "total_timer_time", "total_distance",
+                "total_ascent", "total_descent", "avg_speed", "enhanced_avg_speed", "max_speed",
+                "enhanced_max_speed", "avg_power", "max_power", "normalized_power",
+                "avg_heart_rate", "max_heart_rate", "avg_cadence", "max_cadence",
+                "total_calories", "sport", "sub_sport", "start_position_lat", "start_position_long"}
+    extra = {"session": {k: v for k, v in ses.items() if k not in core_ses}, "file_id": fid}
+
+    act = dict(
+        source=source, indoor=indoor, world=world,
+        title=title_hint or default_title(start_ts, indoor, world),
+        sport=ses.get("sport"), sub_sport=sub_sport,
+        start_time=dt.datetime.fromtimestamp(start_ts, dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+        start_ts=start_ts,
+        elapsed_s=pick(ses, "total_elapsed_time") or (rows[-1]["t"] if rows else None),
+        moving_s=ses.get("total_timer_time"),
+        distance_m=pick(ses, "total_distance") or mx("dist"),
+        ascent_m=ses.get("total_ascent"), descent_m=ses.get("total_descent"),
+        avg_speed=pick(ses, "enhanced_avg_speed", "avg_speed"),
+        max_speed=pick(ses, "enhanced_max_speed", "max_speed") or mx("speed"),
+        avg_power=(sum(p1s) / len(p1s)) if p1s else None,
+        max_power=mx("power") if has_power else None,
+        np=normalized_power(p1s) if p1s else None,
+        work_kj=(sum(p1s) / 1000) if p1s else None,
+        avg_hr=nz(ses.get("avg_heart_rate")) or avg("hr"), max_hr=nz(ses.get("max_heart_rate")) or mx("hr"),
+        avg_cadence=ses.get("avg_cadence"), max_cadence=ses.get("max_cadence"),
+        calories=nz(ses.get("total_calories")), avg_temp=avg("temp"),
+        start_lat=gps[0][0] if gps else None, start_lon=gps[0][1] if gps else None,
+        min_lat=min(g[0] for g in gps) if gps else None, max_lat=max(g[0] for g in gps) if gps else None,
+        min_lon=min(g[1] for g in gps) if gps else None, max_lon=max(g[1] for g in gps) if gps else None,
+        device_manufacturer=manufacturer, device_product=product,
+        has_gps=int(bool(gps)), has_power=int(has_power), has_hr=int(has_hr),
+        extra=json.dumps(extra, separators=(",", ":")),
+    )
+    return act, rows, bests
+
+
+def default_title(start_ts, indoor, world):
+    if indoor:
+        return f"Zwift ride in {world.replace('-', ' ').title()}" if world != "zwift" else "Zwift ride"
+    hour = dt.datetime.fromtimestamp(start_ts).hour
+    part = "Morning" if hour < 12 else "Afternoon" if hour < 17 else "Evening" if hour < 21 else "Night"
+    return f"{part} ride"
+
+
+# ---------------------------------------------------------------- import
+
+def connect():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(DB_PATH)
+    con.execute("PRAGMA foreign_keys=OFF")
+    con.executescript(SCHEMA)
+    segments.ensure_schema(con)
+    return con
+
+
+def insert(con, table, row):
+    cols = ",".join(row)
+    q = ",".join("?" * len(row))
+    return con.execute(f"INSERT INTO {table} ({cols}) VALUES ({q})", list(row.values())).lastrowid
+
+
+def import_file(con, path, titles):
+    sha = sha256_of(path)
+    if con.execute("SELECT 1 FROM files WHERE sha256=?", (sha,)).fetchone():
+        return "known"
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    base = dict(sha256=sha, path=str(path), size_bytes=path.stat().st_size, imported_at=now)
+    try:
+        msgs = parse_fit(path)
+        sport = (msgs["session"][0].get("sport") if msgs["session"] else "cycling") or "cycling"
+        if sport != "cycling":
+            insert(con, "files", dict(base, status="skipped", note=f"sport={sport}"))
+            return "skipped"
+        act, rows, bests = build_activity(msgs, titles.get(sha) or titles.get(path.name))
+    except Exception as e:  # keep going; the file is recorded so it is not retried forever
+        insert(con, "files", dict(base, status="error", note=str(e)[:500]))
+        return "error"
+
+    # The same ride can arrive from two sources (e.g. Zwift and its copy in Garmin
+    # Connect); the bytes differ, so match on start time and distance.
+    dup = con.execute(
+        "SELECT id FROM activities WHERE abs(start_ts-?)<=120 AND abs(coalesce(distance_m,0)-?)<=max(200,0.02*?)",
+        (act["start_ts"], act["distance_m"] or 0, act["distance_m"] or 0)).fetchone()
+    if dup:
+        insert(con, "files", dict(base, status="duplicate", activity_id=dup[0],
+                                  note="same start time and distance as an existing ride"))
+        return "duplicate"
+
+    insert(con, "files", dict(base, status="imported"))
+    aid = insert(con, "activities", dict(act, file_sha256=sha))
+    con.execute("UPDATE files SET activity_id=? WHERE sha256=?", (aid, sha))
+    def i(v, k):
+        return None if v is None else int(round(v * k))
+    con.executemany(
+        "INSERT INTO records VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [(aid, r["t"], i(r["lat"], 1e6), i(r["lon"], 1e6), i(r["alt"], 10), i(r["dist"], 1),
+          i(r["speed"], 100), r["power"], r["cadence"], r["hr"], i(r["temp"], 1), r["lr_balance"],
+          r["extra"]) for r in rows])
+    for i, lap in enumerate(msgs["lap"]):
+        core = {"start_time", "total_elapsed_time", "total_timer_time", "total_distance", "avg_power",
+                "max_power", "avg_heart_rate", "max_heart_rate", "avg_cadence", "enhanced_avg_speed",
+                "avg_speed", "total_ascent", "lap_trigger"}
+        insert(con, "laps", dict(
+            activity_id=aid, idx=i, start_time=lap.get("start_time"),
+            elapsed_s=lap.get("total_elapsed_time"), timer_s=lap.get("total_timer_time"),
+            distance_m=lap.get("total_distance"), avg_power=lap.get("avg_power"),
+            max_power=lap.get("max_power"), avg_hr=nz(lap.get("avg_heart_rate")),
+            max_hr=nz(lap.get("max_heart_rate")), avg_cadence=lap.get("avg_cadence"),
+            avg_speed=pick(lap, "enhanced_avg_speed", "avg_speed"), ascent_m=lap.get("total_ascent"),
+            trigger=lap.get("lap_trigger"),
+            extra=json.dumps({k: v for k, v in lap.items() if k not in core}, separators=(",", ":"))))
+    for i, d in enumerate(msgs["device_info"]):
+        core = {"device_index", "manufacturer", "garmin_product", "product", "product_name",
+                "serial_number", "software_version", "device_type", "antplus_device_type",
+                "local_device_type", "source_type", "battery_status"}
+        insert(con, "devices", dict(
+            activity_id=aid, idx=i, device_index=str(d.get("device_index")),
+            manufacturer=d.get("manufacturer") and str(d.get("manufacturer")),
+            product=str(pick(d, "garmin_product", "product_name", "product")),
+            serial_number=d.get("serial_number") and str(d.get("serial_number")),
+            software_version=d.get("software_version") and str(d.get("software_version")),
+            device_type=str(pick(d, "device_type", "antplus_device_type", "local_device_type")),
+            source_type=d.get("source_type"), battery_status=d.get("battery_status"),
+            extra=json.dumps({k: v for k, v in d.items() if k not in core}, separators=(",", ":"))))
+    con.executemany("INSERT INTO power_bests VALUES (?,?,?)",
+                    [(aid, d, w) for d, w in bests.items()])
+    return "imported"
+
+
+def cmd_import(args):
+    paths = [Path(p).expanduser() for p in (args.paths or [FIT_DIR])]
+    files = []
+    titles = {}
+    for p in paths:
+        if p.is_dir():
+            titles.update(load_sidecar_titles(p))
+            files += sorted(x for x in p.rglob("*") if x.suffix.lower() == ".fit")
+        elif p.suffix.lower() == ".fit":
+            files.append(p)
+        else:
+            print(f"not a .fit file or folder: {p}", file=sys.stderr)
+    # Oldest first, Zwift before Garmin on ties, so a Zwift original wins over its Garmin copy.
+    files.sort(key=lambda f: (f.name[:10], "zwift" not in str(f).lower()))
+    con = connect()
+    counts = {}
+    for i, f in enumerate(files, 1):
+        status = import_file(con, f, titles)
+        counts[status] = counts.get(status, 0) + 1
+        if status not in ("known",):
+            print(f"[{i}/{len(files)}] {status:9} {f.name}")
+        if i % 50 == 0:
+            con.commit()
+    con.commit()
+    print("summary:", ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no .fit files found")
+    if counts.get("imported"):
+        segments.rebuild(con)
+    con.execute("VACUUM")
+    con.close()
+
+
+def cmd_sync(args):
+    import garmin
+    con = connect()
+    last = con.execute("SELECT max(start_ts) FROM activities").fetchone()[0]
+    con.close()
+    if args.since:
+        since = args.since
+    elif last:
+        since = (dt.date.fromtimestamp(last) - dt.timedelta(days=2)).isoformat()
+    else:
+        since = "2000-01-01"
+    dest = FIT_DIR / "garmin-api"
+    try:
+        new = garmin.sync(dest, since)
+    except garmin.GarminError as e:
+        sys.exit(str(e))
+    print(f"{len(new)} new file(s) from Garmin")
+    if new:
+        args.paths = [str(dest)]
+        cmd_import(args)
+
+
+def cmd_rebuild(args):
+    con = connect()
+    segments.rebuild(con)
+    con.execute("VACUUM")
+    con.close()
+
+
+def cmd_serve(args):
+    import functools
+    import http.server
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def translate_path(self, path):
+            if path.split("?")[0] == "/rides.sqlite":
+                return str(DB_PATH)
+            return super().translate_path(path)
+
+    handler = functools.partial(Handler, directory=str(ROOT / "web"))
+    print(f"ridelog at http://localhost:{args.port}  (Ctrl+C to stop)")
+    http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler).serve_forever()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("import", help="add new .fit rides")
+    p.add_argument("paths", nargs="*")
+    p.set_defaults(fn=cmd_import)
+    p = sub.add_parser("sync", help="download new rides from Garmin Connect and import them")
+    p.add_argument("--since", help="YYYY-MM-DD (default: two days before the newest ride)")
+    p.set_defaults(fn=cmd_sync)
+    p = sub.add_parser("rebuild-segments", help="recompute segments from the database")
+    p.set_defaults(fn=cmd_rebuild)
+    p = sub.add_parser("serve", help="run the app locally")
+    p.add_argument("--port", type=int, default=8000)
+    p.set_defaults(fn=cmd_serve)
+    args = ap.parse_args()
+    args.fn(args)
+
+
+if __name__ == "__main__":
+    main()

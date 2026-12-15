@@ -1,0 +1,361 @@
+"""Segments: auto-detected climbs and sprints on repeated routes, plus named segments
+from segments.json. Everything here is recomputed from the records table, so
+`ride.py rebuild-segments` can be run at any time.
+"""
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+SEGMENTS_FILE = Path(__file__).resolve().parent / "segments.json"
+
+EARTH_R = 6_371_000.0
+
+# Detection thresholds
+GRID_M = 25            # resample step along the route for climb detection
+CLIMB_MIN_GAIN = 30    # m
+CLIMB_MIN_LEN = 400    # m
+CLIMB_MIN_GRADE = 3.0  # %
+SPRINT_LEN = 400       # m
+SPRINT_MAX_GRADE = 1.5  # %
+SPRINT_SPEEDUP = 1.25  # sprint avg speed vs ride avg moving speed
+CLUSTER_R = 80         # m: candidate starts/ends this close are the same segment
+MIN_RIDES = 2          # a route must repeat to become a segment
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS segments (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,             -- climb | sprint | custom
+  origin TEXT NOT NULL,           -- auto | named (segments.json)
+  world TEXT NOT NULL,            -- outdoor or the Zwift world
+  start_lat REAL, start_lon REAL, end_lat REAL, end_lon REAL,
+  distance_m REAL, elev_gain_m REAL, avg_grade REAL,
+  polyline TEXT,                  -- JSON [[lat, lon], ...]
+  effort_count INTEGER
+);
+CREATE TABLE IF NOT EXISTS segment_efforts (
+  id INTEGER PRIMARY KEY,
+  segment_id INTEGER NOT NULL,
+  activity_id INTEGER NOT NULL,
+  start_t INTEGER, end_t INTEGER,  -- seconds since activity start
+  elapsed_s REAL, distance_m REAL,
+  avg_power REAL, avg_hr REAL, avg_cadence REAL, avg_speed REAL,
+  rank INTEGER                     -- 1 = fastest ever on this segment
+);
+CREATE INDEX IF NOT EXISTS efforts_segment ON segment_efforts(segment_id);
+CREATE INDEX IF NOT EXISTS efforts_activity ON segment_efforts(activity_id);
+"""
+
+
+def ensure_schema(con):
+    con.executescript(SCHEMA)
+
+
+def dist_m(lat1, lon1, lat2, lon2):
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 2 * EARTH_R * math.asin(math.sqrt(a))
+
+
+def dist_vec(lat, lon, lat0, lon0):
+    """Fast equirectangular distance (m) from arrays to one point; fine below ~50 km."""
+    k = math.cos(math.radians(lat0))
+    dy = (lat - lat0) * (math.pi / 180) * EARTH_R
+    dx = (lon - lon0) * (math.pi / 180) * EARTH_R * k
+    return np.hypot(dx, dy)
+
+
+class Track:
+    def __init__(self, aid, world, t, lat, lon, alt, power, hr, cad):
+        self.aid, self.world = aid, world
+        self.t = np.asarray(t, float)
+        self.lat = np.asarray(lat, float)
+        self.lon = np.asarray(lon, float)
+        self.alt = np.array([np.nan if a is None else a for a in alt], float)
+        self.power = np.array([np.nan if v is None else v for v in power], float)
+        self.hr = np.array([np.nan if v is None else v for v in hr], float)
+        self.cad = np.array([np.nan if v is None else v for v in cad], float)
+        k = math.cos(math.radians(float(np.mean(self.lat))))
+        dy = np.diff(self.lat) * (math.pi / 180) * EARTH_R
+        dx = np.diff(self.lon) * (math.pi / 180) * EARTH_R * k
+        step = np.hypot(dx, dy)
+        step[step > 500] = 0  # GPS jumps / teleports in Zwift
+        self.d = np.concatenate([[0.0], np.cumsum(step)])
+        self.bbox = (self.lat.min(), self.lat.max(), self.lon.min(), self.lon.max())
+
+
+def load_tracks(con):
+    worlds = dict(con.execute("SELECT id, world FROM activities"))
+    rows = con.execute(
+        "SELECT activity_id, t, lat_e6/1e6, lon_e6/1e6, alt_dm/10.0, power, hr, cadence FROM records "
+        "WHERE lat_e6 IS NOT NULL ORDER BY activity_id, t")
+    tracks, cur, buf = [], None, None
+    for r in rows:
+        if r[0] != cur:
+            if buf and len(buf[0]) > 10:
+                tracks.append(Track(cur, worlds.get(cur), *buf))
+            cur, buf = r[0], ([], [], [], [], [], [], [])
+        for i in range(7):
+            buf[i].append(r[i + 1])
+    if buf and len(buf[0]) > 10:
+        tracks.append(Track(cur, worlds.get(cur), *buf))
+    return tracks
+
+
+# ---------------------------------------------------------------- detection
+
+def detect_climbs(tr):
+    ok = ~np.isnan(tr.alt)
+    if ok.sum() < 20 or tr.d[-1] < CLIMB_MIN_LEN:
+        return []
+    grid = np.arange(0, tr.d[-1], GRID_M)
+    alt = np.interp(grid, tr.d[ok], tr.alt[ok])
+    k = 5
+    alt = np.convolve(np.pad(alt, (k // 2, k // 2), mode="edge"), np.ones(k) / k, mode="valid")
+    out = []
+    i0 = peak = 0
+    for j in range(1, len(alt)):
+        if alt[j] > alt[peak]:
+            peak = j
+        gain = alt[peak] - alt[i0]
+        tol = min(25.0, max(10.0, 0.15 * gain))
+        if alt[peak] - alt[j] > tol or j == len(alt) - 1:
+            length = (peak - i0) * GRID_M
+            if gain >= CLIMB_MIN_GAIN and length >= CLIMB_MIN_LEN and 100 * gain / length >= CLIMB_MIN_GRADE:
+                out.append(("climb", grid[i0], grid[peak]))
+            i0 = peak = j
+        elif alt[j] < alt[i0]:
+            i0 = peak = j
+    return out
+
+
+def detect_sprint(tr):
+    """At most one per ride: the fastest flat stretch, if it was clearly an effort."""
+    dur = tr.t[-1] - tr.t[0]
+    if tr.d[-1] < 3 * SPRINT_LEN or dur <= 0:
+        return []
+    ride_speed = tr.d[-1] / dur
+    j = np.searchsorted(tr.d, tr.d + SPRINT_LEN)
+    valid = j < len(tr.d)
+    idx = np.nonzero(valid)[0]
+    if not len(idx):
+        return []
+    jj = j[idx]
+    dt = tr.t[jj] - tr.t[idx]
+    dt[dt <= 0] = np.inf
+    speed = (tr.d[jj] - tr.d[idx]) / dt
+    if not np.isnan(tr.alt).all():
+        grade = 100 * np.abs(np.nan_to_num(tr.alt[jj] - tr.alt[idx])) / SPRINT_LEN
+        speed[grade > SPRINT_MAX_GRADE] = 0
+    best = int(np.argmax(speed))
+    if speed[best] < SPRINT_SPEEDUP * ride_speed:
+        return []
+    i = idx[best]
+    return [("sprint", tr.d[i], tr.d[jj[best]])]
+
+
+def candidate(tr, kind, d0, d1):
+    i0 = int(np.searchsorted(tr.d, d0))
+    i1 = min(int(np.searchsorted(tr.d, d1)), len(tr.d) - 1)
+    if i1 - i0 < 3:
+        return None
+    return dict(kind=kind, world=tr.world, aid=tr.aid, i0=i0, i1=i1,
+                start=(tr.lat[i0], tr.lon[i0]), end=(tr.lat[i1], tr.lon[i1]),
+                length=tr.d[i1] - tr.d[i0], tr=tr)
+
+
+def cluster(cands):
+    clusters = []
+    for c in sorted(cands, key=lambda c: -c["length"]):
+        for cl in clusters:
+            r = cl[0]
+            if (r["kind"] == c["kind"] and r["world"] == c["world"]
+                    and abs(r["length"] - c["length"]) <= 0.15 * r["length"]
+                    and dist_m(*r["start"], *c["start"]) < CLUSTER_R
+                    and dist_m(*r["end"], *c["end"]) < CLUSTER_R):
+                cl.append(c)
+                break
+        else:
+            clusters.append([c])
+    return [cl for cl in clusters if len({c["aid"] for c in cl}) >= MIN_RIDES]
+
+
+def polyline_of(tr, i0, i1, step_m=40):
+    out, last = [], -1e9
+    for i in range(i0, i1 + 1):
+        if tr.d[i] - last >= step_m or i == i1:
+            out.append([round(float(tr.lat[i]), 6), round(float(tr.lon[i]), 6)])
+            last = tr.d[i]
+    return out
+
+
+def seg_from(tr, i0, i1, kind, origin, name=None):
+    alts = tr.alt[i0:i1 + 1]
+    gain = float(np.nansum(np.clip(np.diff(alts), 0, None))) if not np.isnan(alts).all() else None
+    net = float(alts[-1] - alts[0]) if not (np.isnan(alts[0]) or np.isnan(alts[-1])) else None
+    length = float(tr.d[i1] - tr.d[i0])
+    grade = 100 * net / length if net is not None and length else None
+    seg = dict(kind=kind, origin=origin, world=tr.world,
+               start=(float(tr.lat[i0]), float(tr.lon[i0])), end=(float(tr.lat[i1]), float(tr.lon[i1])),
+               distance_m=length, elev_gain_m=gain, avg_grade=grade, polyline=polyline_of(tr, i0, i1))
+    seg["name"] = name or auto_name(seg)
+    return seg
+
+
+def auto_name(seg):
+    where = "" if seg["world"] == "outdoor" else seg["world"].replace("-", " ").title() + " "
+    km = seg["distance_m"] / 1000
+    if seg["kind"] == "climb":
+        return f"{where}climb {km:.1f} km @ {seg['avg_grade'] or 0:.1f}%".strip().capitalize()
+    return f"{where}sprint {seg['distance_m']:.0f} m".strip().capitalize()
+
+
+# ---------------------------------------------------------------- named segments
+
+def load_named():
+    if not SEGMENTS_FILE.exists():
+        return []
+    return json.loads(SEGMENTS_FILE.read_text()).get("segments", [])
+
+
+def resolve_named(spec, tracks):
+    """Find the shortest pass from start to end in any ride to use as the segment's route."""
+    s, e = spec["start"], spec["end"]
+    r = spec.get("radius_m", 40)
+    best = None
+    for tr in tracks:
+        if spec.get("world") and tr.world != spec["world"]:
+            continue
+        ds = dist_vec(tr.lat, tr.lon, *s)
+        de = dist_vec(tr.lat, tr.lon, *e)
+        for i0 in np.nonzero(ds < r)[0][::5]:
+            after = np.nonzero(de[i0:] < r)[0]
+            if not len(after):
+                continue
+            i1 = i0 + int(after[0])
+            L = tr.d[i1] - tr.d[i0]
+            if L > 100 and (best is None or L < best[0]):
+                best = (L, tr, int(i0), i1)
+    if not best:
+        return None
+    _, tr, i0, i1 = best
+    return seg_from(tr, i0, i1, spec.get("kind", "custom"), "named", spec["name"])
+
+
+# ---------------------------------------------------------------- matching
+
+def match(seg, tr):
+    lat0, lat1, lon0, lon1 = tr.bbox
+    m = 0.003
+    for la, lo in (seg["start"], seg["end"]):
+        if not (lat0 - m <= la <= lat1 + m and lon0 - m <= lo <= lon1 + m):
+            return []
+    R = 30 if seg["world"] != "outdoor" else 50
+    L = seg["distance_m"]
+    ds = dist_vec(tr.lat, tr.lon, *seg["start"])
+    de = dist_vec(tr.lat, tr.lon, *seg["end"])
+    poly = np.array(seg["polyline"])
+    checks = poly[np.linspace(1, len(poly) - 2, min(8, max(len(poly) - 2, 1))).astype(int)] if len(poly) > 2 else poly
+    efforts, i, n = [], 0, len(ds)
+    near = ds < R
+    while i < n:
+        if not near[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and near[j]:
+            j += 1
+        s = i + int(np.argmin(ds[i:j]))
+        lo = int(np.searchsorted(tr.d, tr.d[s] + 0.85 * L))
+        hi = int(np.searchsorted(tr.d, tr.d[s] + 1.2 * L + 2 * R))
+        found = False
+        if lo < n:
+            win = de[lo:hi + 1]
+            e = lo + int(np.argmin(win))
+            if de[e] < R:
+                seg_lat, seg_lon = tr.lat[s:e + 1], tr.lon[s:e + 1]
+                if all(dist_vec(seg_lat, seg_lon, la, lo_).min() < 2.5 * R for la, lo_ in checks):
+                    efforts.append(effort(tr, s, e))
+                    found = True
+                    i = e + 1
+        if not found:
+            i = j
+    return efforts
+
+
+def nanmean(a):
+    a = a[~np.isnan(a)]
+    return float(a.mean()) if len(a) else None
+
+
+def effort(tr, s, e):
+    elapsed = float(tr.t[e] - tr.t[s])
+    dist = float(tr.d[e] - tr.d[s])
+    return dict(activity_id=tr.aid, start_t=int(tr.t[s]), end_t=int(tr.t[e]), elapsed_s=elapsed,
+                distance_m=dist, avg_power=nanmean(tr.power[s:e + 1]), avg_hr=nanmean(tr.hr[s:e + 1]),
+                avg_cadence=nanmean(tr.cad[s:e + 1]), avg_speed=dist / elapsed if elapsed else None)
+
+
+# ---------------------------------------------------------------- rebuild
+
+def rebuild(con):
+    ensure_schema(con)
+    print("segments: loading tracks ...")
+    tracks = load_tracks(con)
+
+    cands = []
+    for tr in tracks:
+        for kind, d0, d1 in detect_climbs(tr) + detect_sprint(tr):
+            c = candidate(tr, kind, d0, d1)
+            if c:
+                cands.append(c)
+    clusters = cluster(cands)
+
+    segs = []
+    for spec in load_named():
+        seg = resolve_named(spec, tracks)
+        if seg:
+            segs.append(seg)
+        else:
+            print(f"segments: named segment not found in any ride: {spec['name']}")
+    named = list(segs)
+
+    for cl in sorted(clusters, key=len, reverse=True):
+        rep = cl[0]
+        seg = seg_from(rep["tr"], rep["i0"], rep["i1"], rep["kind"], "auto")
+        dup_r = 250
+        if any(o["kind"] in (seg["kind"], "custom") and o["world"] == seg["world"]
+               and dist_m(*o["start"], *seg["start"]) < (150 if o in named else dup_r)
+               and dist_m(*o["end"], *seg["end"]) < (150 if o in named else dup_r) for o in segs):
+            continue
+        segs.append(seg)
+
+    by_world = {}
+    for tr in tracks:
+        by_world.setdefault(tr.world, []).append(tr)
+    con.execute("DELETE FROM segment_efforts")
+    con.execute("DELETE FROM segments")
+    total = 0
+    for seg in segs:
+        efforts = [e for tr in by_world.get(seg["world"], []) for e in match(seg, tr)]
+        if seg["origin"] == "auto" and len({e["activity_id"] for e in efforts}) < MIN_RIDES:
+            continue
+        sid = con.execute(
+            "INSERT INTO segments (name, kind, origin, world, start_lat, start_lon, end_lat, end_lon, "
+            "distance_m, elev_gain_m, avg_grade, polyline, effort_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (seg["name"], seg["kind"], seg["origin"], seg["world"], *seg["start"], *seg["end"],
+             seg["distance_m"], seg["elev_gain_m"], seg["avg_grade"], json.dumps(seg["polyline"]),
+             len(efforts))).lastrowid
+        efforts.sort(key=lambda e: e["elapsed_s"])
+        for rank, e in enumerate(efforts, 1):
+            con.execute(
+                "INSERT INTO segment_efforts (segment_id, activity_id, start_t, end_t, elapsed_s, distance_m, "
+                "avg_power, avg_hr, avg_cadence, avg_speed, rank) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (sid, e["activity_id"], e["start_t"], e["end_t"], e["elapsed_s"], e["distance_m"],
+                 e["avg_power"], e["avg_hr"], e["avg_cadence"], e["avg_speed"], rank))
+        total += len(efforts)
+    con.commit()
+    n = con.execute("SELECT count(*) FROM segments").fetchone()[0]
+    print(f"segments: {n} segments, {total} efforts")

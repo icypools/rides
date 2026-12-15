@@ -1,0 +1,12 @@
+{
+  "_help": "Named segments. Each needs a name and start/end [lat, lon]; world is 'outdoor' or a Zwift world (watopia, france, ...). An auto-detected segment within 150 m of a named one is replaced by it. Run `./ride.py rebuild-segments` after editing.",
+  "segments": [
+    {
+      "name": "Alpe du Zwift",
+      "kind": "climb",
+      "world": "watopia",
+      "start": [-11.685813, 166.924042],
+      "end": [-11.682480, 166.890071]
+    }
+  ]
+}
