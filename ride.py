@@ -458,6 +458,22 @@ def get_road(name, city="", state=""):
     return {"points": pts}
 
 
+ZWIFT_MAPS = APP_DIR / "zwift-maps"
+
+
+def zwift_map(slug):
+    """The map image zwiftmap.com draws for a Zwift world (github.com/andipaetzold/zwiftmap), cached."""
+    import urllib.request
+    path = ZWIFT_MAPS / f"{slug}.png"
+    if not path.exists():
+        url = f"https://raw.githubusercontent.com/andipaetzold/zwiftmap/main/frontend/src/maps/{slug}.png"
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ridelog/1.0"}), timeout=60) as r:
+            data = r.read()
+        ZWIFT_MAPS.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return path
+
+
 def place_lookup():
     """Road and town names from OpenStreetMap's Nominatim, cached so each point is looked up
     once (Nominatim allows one request per second)."""
@@ -976,6 +992,13 @@ def cmd_open(args, window=False):
         def translate_path(self, path):
             if path.split("?")[0] == "/rides.sqlite":
                 return str(DB_PATH)
+            m = re.fullmatch(r"/zwift-maps/([a-z-]+)\.png", path.split("?")[0])
+            if m:   # zwiftmap.com's world maps, downloaded once and kept in App Support
+                try:
+                    return str(zwift_map(m.group(1)))
+                except Exception as e:
+                    print("zwift map:", e)
+            return super().translate_path(path)
             return super().translate_path(path)
 
         def reply(self, code, body=None):

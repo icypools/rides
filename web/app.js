@@ -312,7 +312,7 @@ function ridesPage(from, to) {
 
 // ------------------------------------------------------------ one ride
 const roadCache = {};
-let zwiftWorlds = {};   // slug -> {name, bounds, image}: Zwift's map images (web/zwift-worlds.json)
+let zwiftWorlds = {};   // slug -> {name, bounds, image, background}: zwiftmap.com's world maps (web/zwift-worlds.json)
 fetch("zwift-worlds.json").then(r => r.json()).then(w => { zwiftWorlds = w; }).catch(() => {});
 // Zwift has no public georeferenced map, so draw each world from every ride you have
 // done there: the roads you have ridden, in white, under the current route.
@@ -337,9 +337,9 @@ function drawMap(el, lines, world) {
   const hp = map.createPane("hover");   // the hover dot, above start/finish/arrow markers
   hp.style.zIndex = 650; hp.style.pointerEvents = "none";
   if (indoor && zwiftWorlds[world]) {
-    // Zwift's own map of the world, placed by its corner coordinates (from the zwift-data project).
+    // The world map zwiftmap.com uses, placed by its corner coordinates (zwift-data), served by ride.py.
     const w = zwiftWorlds[world];
-    el.style.background = "#cfd8c9";
+    el.style.background = w.background;
     L.imageOverlay(w.image, w.bounds, { attribution: "Map &copy; Zwift" }).addTo(map);
   } else if (indoor) {
     el.style.background = "#cfd8c9";
