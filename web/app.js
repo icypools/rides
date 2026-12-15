@@ -817,18 +817,33 @@ function applySort(table) {
   }
   tbody.append(...order);
 }
+// The chosen sort is remembered per page and table, so going Back to a list keeps it.
+const sortKey = table => "sort:" + (location.hash || "#/").replace(/\/\d+\/\d+$/, "") + ":" +
+  [...document.querySelectorAll("#app table")].indexOf(table);
 document.addEventListener("click", e => {
   const th = e.target.closest("thead th");
   if (!th) return;
   const table = th.closest("table"), was = th.dataset.dir;
   table.querySelectorAll("thead th[data-dir]").forEach(h => delete h.dataset.dir);
   if (!was) th.dataset.dir = "asc"; else if (was === "asc") th.dataset.dir = "desc";
+  if (th.dataset.dir) sessionStorage.setItem(sortKey(table), JSON.stringify([th.cellIndex, th.dataset.dir]));
+  else sessionStorage.removeItem(sortKey(table));
   applySort(table);
 });
+function restoreSort(table) {
+  table.dataset.restored = 1;
+  const saved = JSON.parse(sessionStorage.getItem(sortKey(table)) || "null");
+  const th = saved && table.tHead?.rows[0]?.cells[saved[0]];
+  if (th) { th.dataset.dir = saved[1]; applySort(table); }
+}
 new MutationObserver(muts => {
   for (const m of muts) {
     const table = m.target.closest?.("table");
-    if (table && table.querySelector("thead th[data-dir]") && [...(table.tBodies[0]?.rows || [])].some(r => r.dataset.i === undefined))
+    if (table && !table.dataset.restored && table.tBodies[0]?.rows.length) restoreSort(table);
+    else if (table && table.querySelector("thead th[data-dir]") && [...(table.tBodies[0]?.rows || [])].some(r => r.dataset.i === undefined))
       applySort(table);
+    for (const n of m.addedNodes) if (n.querySelectorAll)
+      for (const t of n.matches?.("table") ? [n] : n.querySelectorAll("table"))
+        if (!t.dataset.restored && t.tBodies[0]?.rows.length) restoreSort(t);
   }
 }).observe(document.getElementById("app"), { childList: true, subtree: true });
