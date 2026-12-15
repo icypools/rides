@@ -392,7 +392,7 @@ def find_place(q, lat=None, lon=None):
     key = (q.lower(), lat, lon)
     if key in _place_cache:
         return _place_cache[key]
-    params = [("q", q), ("limit", 10)] + [("layer", l) for l in ("city", "district", "locality", "county")]
+    params = [("q", q), ("limit", 12)] + [("layer", l) for l in ("city", "district", "locality", "county", "street")]
     if lat and lon:
         params += [("lat", lat), ("lon", lon)]
     req = urllib.request.Request("https://photon.komoot.io/api/?" + urllib.parse.urlencode(params),
@@ -409,9 +409,53 @@ def find_place(q, lat=None, lon=None):
             continue
         seen.add(label)
         lo, la = f["geometry"]["coordinates"]
-        out.append({"label": label, "lat": la, "lon": lo})
+        place = {"label": label, "lat": la, "lon": lo}
+        if p.get("type") == "street":   # a road: get_road() fetches its shape when ticked
+            place.update(kind="road", name=p.get("name"), city=p.get("city") or "", state=p.get("state") or "")
+        out.append(place)
     _place_cache[key] = {"places": out}
     return _place_cache[key]
+
+
+ROADS = APP_DIR / "roads.json"   # road shapes already looked up
+
+
+def get_road(name, city="", state=""):
+    """Points every ~100 m along the OpenStreetMap road `name` in `city`, from Nominatim (each piece
+    of the road is its own OSM way, so ask for all of them). Returns {"points": [[lat, lon], ...]}."""
+    import math
+    import urllib.parse
+    import urllib.request
+    key = f"{name}|{city}|{state}"
+    cache = json.loads(ROADS.read_text()) if ROADS.exists() else {}
+    if key in cache:
+        return {"points": cache[key]}
+    params = {"street": name, "city": city, "state": state, "format": "jsonv2", "limit": 50,
+              "dedupe": 0, "polygon_geojson": 1, "polygon_threshold": 0.00005}
+    req = urllib.request.Request("https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(
+        {k: v for k, v in params.items() if v != ""}), headers={"User-Agent": "ridelog/1.0 (personal ride log)"})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        found = json.loads(r.read())
+    lines = []
+    for f in found:
+        g = f.get("geojson", {})
+        if f.get("category") != "highway":
+            continue
+        lines += [g["coordinates"]] if g.get("type") == "LineString" else g.get("coordinates", []) if g.get("type") == "MultiLineString" else []
+    pts = []
+    for line in lines:
+        g = [(la, lo) for lo, la in line]
+        for (a, b), (c, d) in zip(g, g[1:]):
+            m = math.hypot((c - a) * 111000, (d - b) * 111000 * math.cos(math.radians(a)))
+            k = max(1, int(m // 100))
+            pts += [[round(a + (c - a) * i / k, 5), round(b + (d - b) * i / k, 5)] for i in range(k)]
+        if g:
+            pts.append([round(g[-1][0], 5), round(g[-1][1], 5)])
+    if pts:
+        cache[key] = pts
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        ROADS.write_text(json.dumps(cache))
+    return {"points": pts}
 
 
 def place_lookup():
@@ -924,6 +968,13 @@ def cmd_open(args, window=False):
             if self.path.startswith("/api/ping"):
                 state["seen"] = time.time()
                 return self.reply(200, {"ok": True})
+            if self.path.startswith("/api/road"):   # a road's shape, for "rides on this road"
+                import urllib.parse
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                try:
+                    return self.reply(200, get_road(qs["name"][0], qs.get("city", [""])[0], qs.get("state", [""])[0]))
+                except Exception as e:
+                    return self.reply(200, {"error": f"Couldn't get that road's shape ({e})."})
             if self.path.startswith("/api/place"):   # place name -> coordinates, for "segments near"
                 import urllib.parse
                 qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)

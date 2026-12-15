@@ -230,6 +230,7 @@ function periodLabel(from, to) {
 // grid squares each ride goes through (route_cells), so it's quick.
 const CELL = 0.005;
 function ridesNear(p, rKm) {
+  if (p.kind === "road") return ridesOnRoad(p);
   const dLa = rKm / 111 + CELL, dLo = rKm / (111 * Math.cos(p.lat * Math.PI / 180)) + CELL;
   const out = {};
   for (const c of q(`SELECT activity_id id, la, lo FROM route_cells WHERE la BETWEEN ? AND ? AND lo BETWEEN ? AND ?`,
@@ -238,6 +239,19 @@ function ridesNear(p, rKm) {
     if (d <= rKm && !(out[c.id] <= d)) out[c.id] = d;
   }
   return out;
+}
+
+// Rides that travel along a road (not just cross it): they pass through several of the ~500 m
+// squares the road goes through. {activity id: 0}.
+function ridesOnRoad(p) {
+  const cells = new Set(p.points.map(([la, lo]) => Math.round(la / CELL) + "," + Math.round(lo / CELL)));
+  const las = p.points.map(x => x[0]), los = p.points.map(x => x[1]);
+  const need = Math.min(4, Math.max(1, Math.ceil(cells.size / 2)));
+  const n = {};
+  for (const c of q(`SELECT activity_id id, la, lo FROM route_cells WHERE la BETWEEN ? AND ? AND lo BETWEEN ? AND ?`,
+      [Math.round(Math.min(...las) / CELL), Math.round(Math.max(...las) / CELL), Math.round(Math.min(...los) / CELL), Math.round(Math.max(...los) / CELL)]))
+    if (cells.has(c.la + "," + c.lo)) n[c.id] = (n[c.id] || 0) + 1;
+  return Object.fromEntries(Object.entries(n).filter(([, k]) => k >= need).map(([id]) => [id, 0]));
 }
 
 function ridesPage(from, to) {
@@ -669,18 +683,30 @@ function placePicker(id, { saved = [], radius = 5, home, count, noun, onChange }
   picker.radiusKm = () => +$("-radius").value * (imperial ? 1.609344 : 1);
   picker.radius = () => +$("-radius").value;
   const isOn = p => picker.places.some(n => n.label === p.label);
-  const toggle = p => { picker.places = isOn(p) ? picker.places.filter(n => n.label !== p.label) : [...picker.places, p]; changed(); };
+  const toggle = async p => {
+    if (isOn(p)) { picker.places = picker.places.filter(n => n.label !== p.label); return changed(); }
+    if (p.kind === "road" && !p.points) {   // fetch the road's shape first
+      p.loading = true; picker.places = [...picker.places, p]; drawChips();
+      const r = await fetch(`/api/road?name=${encodeURIComponent(p.name)}&city=${encodeURIComponent(p.city || "")}&state=${encodeURIComponent(p.state || "")}`)
+        .then(r => r.json()).catch(e => ({ error: String(e) }));
+      delete p.loading;
+      if (!r.points?.length) { picker.places = picker.places.filter(n => n !== p); drawChips(); return say(r.error || `Couldn't find the shape of ${p.name}.`, "error"); }
+      p.points = r.points;
+      picker.places = picker.places.filter(n => n !== p);
+    }
+    picker.places = [...picker.places, p]; changed();
+  };
   let shown = [], timer, asked = "";
   const drawList = () => {
     list.innerHTML = shown.map((p, i) => {
-      const n = count(p, picker.radiusKm());
+      const n = p.kind === "road" && !p.points ? 0 : count(p, picker.radiusKm());
       return `<label class="opt"><span><input type="checkbox" data-i="${i}" ${isOn(p) ? "checked" : ""}> ${esc(p.label)}</span>
-        <span class="muted">${n ? n.toLocaleString() + " " + noun + (n === 1 ? "" : "s") : ""}</span></label>`;
+        <span class="muted">${n ? n.toLocaleString() + " " + noun + (n === 1 ? "" : "s") : p.kind === "road" ? "road" : ""}</span></label>`;
     }).join("") || `<div class="opt muted">No towns match</div>`;
     list.hidden = false;
   };
   const drawChips = () => {
-    chips.innerHTML = picker.places.map((p, i) => `<label class="chip"><input type="checkbox" checked data-i="${i}"> ${esc(p.label.split(",").slice(0, 2).join(","))}</label>`).join(" ");
+    chips.innerHTML = picker.places.map((p, i) => `<label class="chip"><input type="checkbox" checked data-i="${i}" ${p.loading ? "disabled" : ""}> ${p.kind === "road" ? "On " : ""}${esc(p.label.split(",").slice(0, 2).join(","))}${p.loading ? " (loading…)" : ""}</label>`).join(" ");
   };
   const changed = () => { drawChips(); if (!list.hidden) drawList(); onChange(); };
   chips.onchange = e => { const i = e.target.dataset.i; if (i != null) toggle(picker.places[+i]); };
@@ -692,7 +718,8 @@ function placePicker(id, { saved = [], radius = 5, home, count, noun, onChange }
     const r = await fetch(`/api/place?q=${encodeURIComponent(text)}${home ? `&lat=${home.lat.toFixed(3)}&lon=${home.lon.toFixed(3)}` : ""}`)
       .then(r => r.json()).catch(e => ({ error: String(e) }));
     if (asked !== text) return;   // a newer search is on its way
-    shown = (r.places || []).map(p => [count(p, picker.radiusKm()) > 0, p]).sort((a, b) => b[0] - a[0]).map(([, p]) => p);   // places you ride first
+    // Places you ride first (roads come with no count until ticked, so they keep Photon's order, nearest first).
+    shown = (r.places || []).map(p => [p.kind === "road" ? 0.5 : count(p, picker.radiusKm()) > 0 ? 1 : 0, p]).sort((a, b) => b[0] - a[0]).map(([, p]) => p);
     drawList();
   };
   box.oninput = () => { clearTimeout(timer); timer = setTimeout(suggest, 250); };
@@ -731,11 +758,21 @@ function segmentsPage() {
   if (saved.kind) document.getElementById("s-kind").value = saved.kind;
   if (saved.text) document.getElementById("s-text").value = saved.text;
   const pts = q("SELECT start_lat la, start_lon lo, end_lat la2, end_lon lo2 FROM segments WHERE world = 'outdoor'");
-  const awayFrom = (p, la, lo, la2, lo2) => Math.min(km(p.lat, p.lon, la, lo), km(p.lat, p.lon, la2, lo2));
+  // A segment is on a road when most of it is within 60 m of the road.
+  const segLines = {};
+  const onRoad = (p, s) => {
+    const line = segLines[s.id] ||= JSON.parse(s.polyline || "[]");
+    if (!line.length) return false;
+    const near = line.filter(([la, lo]) => p.points.some(([a, b]) => Math.abs(a - la) < 0.001 && km(a, b, la, lo) < 0.06)).length;
+    return near >= 0.6 * line.length;
+  };
+  const awayFrom = (p, la, lo, la2, lo2, s) => p.kind === "road" ? (s && onRoad(p, s) ? 0 : Infinity)
+    : Math.min(km(p.lat, p.lon, la, lo), km(p.lat, p.lon, la2, lo2));
+  const outdoorSegs = q("SELECT id, polyline, start_lat, start_lon, end_lat, end_lon FROM segments WHERE world = 'outdoor'");
   const picker = placePicker("s", {
     saved: saved.near, radius: saved.radius || 5, noun: "segment", onChange: () => render(),
     home: pts.length ? { lat: median(pts.map(p => p.la)), lon: median(pts.map(p => p.lo)) } : null,   // bias to where you ride
-    count: (p, r) => pts.filter(x => awayFrom(p, x.la, x.lo, x.la2, x.lo2) <= r).length });
+    count: (p, r) => p.kind === "road" ? outdoorSegs.filter(x => onRoad(p, x)).length : pts.filter(x => awayFrom(p, x.la, x.lo, x.la2, x.lo2) <= r).length });
   const render = () => {
     const near = picker.places;
     const world = near.length ? "outdoor" : document.getElementById("s-world").value, kind = document.getElementById("s-kind").value,
@@ -754,11 +791,11 @@ function segmentsPage() {
         JOIN segment_efforts e ON e.segment_id = s.id JOIN activities a ON a.id = e.activity_id
         WHERE ${where.join(" AND ")} GROUP BY s.id
         ORDER BY s.origin = 'named' DESC, s.effort_count DESC, s.id`, p)
-      .map(s => near.length ? Object.assign(s, { away: Math.min(...near.map(p => awayFrom(p, s.start_lat, s.start_lon, s.end_lat, s.end_lon))) }) : s)
+      .map(s => near.length ? Object.assign(s, { away: Math.min(...near.map(p => awayFrom(p, s.start_lat, s.start_lon, s.end_lat, s.end_lon, s))) }) : s)
       .filter(s => !near.length || s.away <= radius * (imperial ? 1.609344 : 1));
     if (near.length) rows.sort((a, b) => a.away - b.away);
     document.getElementById("s-count").textContent = `${rows.length.toLocaleString()} segment${rows.length === 1 ? "" : "s"}`;
-    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}${(text || world === "portal") && !s.name.includes("Climb Portal") ? ` <span class="muted">· ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}</span>` : ""}${near.length ? ` <span class="muted">· ${(s.away / (imperial ? 1.609344 : 1)).toFixed(1)} ${imperial ? "mi" : "km"} away</span>` : ""}</td>
+    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}${(text || world === "portal") && !s.name.includes("Climb Portal") ? ` <span class="muted">· ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}</span>` : ""}${near.length && !(s.away === 0 && near.some(p => p.kind === "road")) ? ` <span class="muted">· ${(s.away / (imperial ? 1.609344 : 1)).toFixed(1)} ${imperial ? "mi" : "km"} away</span>` : ""}</td>
       <td><span class="badge ${s.kind}">${s.kind}</span></td><td class="num">${fmt.dist(s.distance_m)} ${fmt.distU()}</td>
       <td class="num">${s.avg_grade == null ? "–" : s.avg_grade.toFixed(1) + "%"}</td><td class="num">${s.effort_count}</td>
       <td class="num">${fmt.dur(s.best)}</td><td class="num">${fmt.date(s.last)}</td></tr>`).join("");
