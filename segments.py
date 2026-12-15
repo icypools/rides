@@ -24,6 +24,7 @@ KICK_MAX_LEN = 1200    # m
 KICK_MIN_GAIN = 15     # m
 KICK_MIN_GRADE = 6.0   # % average
 KICK_EDGE_GRADE = 4.0  # % over 100 m: where a kick starts and ends
+KICK_CORE_EXTRA = 2.5  # %: a part this much steeper than its kick is a kick of its own
 SPRINT_LEN = 400       # m
 SPRINT_MAX_GRADE = 1.5  # %
 SPRINT_SPEEDUP = 1.25  # sprint avg speed vs ride avg moving speed
@@ -154,6 +155,19 @@ def trim_flat(alt, a, b, w=4, grade=2.0):
     return a, b
 
 
+def steep_core(alt, a, b, grade):
+    """The longest stretch of at least KICK_MIN_LEN inside alt[a..b] averaging `grade`% or more."""
+    best = None
+    n = int(KICK_MIN_LEN // GRID_M)
+    for i in range(a, b - n + 1):
+        for j in range(b, i + n - 1, -1):
+            if 100 * (alt[j] - alt[i]) / ((j - i) * GRID_M) >= grade:
+                if best is None or j - i > best[1] - best[0]:
+                    best = (i, j)
+                break
+    return best if best and best != (a, b) else None
+
+
 def detect_kicks(tr):
     """Short steep pitches (a few hundred metres at 6%+) that are too small to count as climbs."""
     ok = ~np.isnan(tr.alt)
@@ -179,6 +193,11 @@ def detect_kicks(tr):
         length, gain = (b - a) * GRID_M, alt[b] - alt[a]
         if KICK_MIN_LEN <= length <= KICK_MAX_LEN and gain >= KICK_MIN_GAIN and 100 * gain / length >= KICK_MIN_GRADE:
             out.append(("climb", grid[a], grid[b]))
+            # A long kick with a much steeper bit inside (a local road:
+            # 770 m at 7%, with 300 m at 10% in it): the steep bit is a kick of its own.
+            core = steep_core(alt, a, b, 100 * gain / length + KICK_CORE_EXTRA)
+            if core:
+                out.append(("climb", grid[core[0]], grid[core[1]]))
         i = j + 1
     return out
 
@@ -712,10 +731,10 @@ def rebuild(con, lookup=lambda lat, lon: None):
         consensus(seg, efforts, by_aid)
         if seg["origin"] == "auto" and seg["kind"] in ("climb", "descent"):
             # Only there because one ride's altitude was off: by the median it's not a climb.
-            if classify(seg["kind"], seg["avg_grade"]) != seg["kind"]:
+            if classify(seg["kind"], seg["avg_grade"]) != seg["kind"] or abs(seg["avg_grade"] or 0) * seg["distance_m"] / 100 < 10:
                 print(f"segments: dropped {seg['world']} {seg['kind']} {seg['distance_m'] / 1000:.1f} km "
-                      f"({len(seg['rides'])} rides): only one ride's altitude made it a {seg['kind']} "
-                      f"(median {seg['avg_grade']:.1f}%)")
+                      f"({len(seg['rides'])} rides): too gentle once every ride's altitude is counted "
+                      f"(median {seg['avg_grade']:.1f}%, {abs(seg['avg_grade'] or 0) * seg['distance_m'] / 100:.0f} m up or down)")
                 continue
             seg["kind"] = classify(seg["kind"], seg["avg_grade"])
         elif seg["origin"] == "auto":
