@@ -19,6 +19,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -421,7 +422,25 @@ def place_lookup():
     return lookup
 
 
+NOT_MINE_FILE = APP_DIR / "not-mine.json"
+
+
+def apply_not_mine(con):
+    """Rides someone else recorded on a borrowed device: a list of their Garmin activity ids in
+    NOT_MINE_FILE. They get category "other", hidden unless you tick it in the app's header, and are
+    left out of segments."""
+    if not NOT_MINE_FILE.exists():
+        return
+    ids = {str(x) for x in json.loads(NOT_MINE_FILE.read_text()).get("garmin_ids", [])}
+    for aid, path in con.execute("SELECT activity_id, path FROM files WHERE status = 'imported'").fetchall():
+        m = re.search(r"_(\d+)(?:-\d+)?\.fit$", path)
+        if m and m.group(1) in ids:
+            con.execute("UPDATE activities SET category = 'other' WHERE id = ?", (aid,))
+    con.commit()
+
+
 def rebuild_segments(con):
+    apply_not_mine(con)
     lookup = place_lookup()
     try:
         segments.rebuild(con, lookup)

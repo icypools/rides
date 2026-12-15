@@ -35,7 +35,7 @@ const fmt = {
   dateTime: ts => new Date(ts * 1000).toLocaleString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }),
   durLabel: d => d < 60 ? d + "s" : d < 3600 ? d / 60 + "m" : d / 3600 + "h",
 };
-const CATS = { outdoor: "Outdoor", zwift: "Zwift", peloton: "Peloton", indoor: "Other indoor" };
+const CATS = { outdoor: "Outdoor", zwift: "Zwift", peloton: "Peloton", indoor: "Other indoor", other: "Someone else's" };
 const kindBadge = cat => `<span class="badge ${cat}">${CATS[cat] || cat}</span>`;
 // Which kinds of ride to include everywhere in the app (header checkboxes), saved between visits.
 let shown = new Set(JSON.parse(localStorage.getItem("shownCats") || '["outdoor","zwift","peloton","indoor"]'));

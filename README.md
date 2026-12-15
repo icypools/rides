@@ -121,3 +121,7 @@ Computed at import (and by `rebuild-segments`):
   rebuild prints what it dropped and checks the result for pairs still sharing most of their road.
   In Zwift only Zwift's own sprints are used. Efforts count every lap, and only in the segment's
   direction.
+
+**Rides recorded by someone else** (a borrowed device): list their Garmin activity ids in
+`~/Library/Application Support/Ridelog/not-mine.json` (`{"garmin_ids": [...]}`). They're marked
+"Someone else's": hidden unless you tick that box in the header, and left out of segments.
