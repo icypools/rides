@@ -23,7 +23,53 @@ PAGE = 20
 
 
 class GarminError(Exception):
-    pass
+    def __init__(self, msg, expired=False):
+        super().__init__(msg)
+        self.expired = expired   # the key was refused: it expired or was revoked
+
+
+EXPIRES_FILE = KEY_FILE.with_name(KEY_FILE.name + ".expires")
+KEY_LIFE_DAYS = 365   # Garmin keys last up to a year
+
+
+def _fingerprint(key):
+    import hashlib
+    return hashlib.sha256(key.encode()).hexdigest()[:12]
+
+
+def key_expiry():
+    """When the saved key expires, as a date. Garmin's API doesn't say, so it is recorded the first
+    time a key is seen: a year from the day it was saved (edit the date in EXPIRES_FILE if you
+    picked a shorter time on Garmin's page). A new key gets a new date."""
+    import datetime
+    key = api_key()
+    fp = _fingerprint(key)
+    if EXPIRES_FILE.exists():
+        try:
+            d = json.loads(EXPIRES_FILE.read_text())
+            if d.get("key") == fp:
+                return datetime.date.fromisoformat(d["expires"])
+        except (ValueError, KeyError):
+            pass
+    saved = datetime.date.fromtimestamp(KEY_FILE.stat().st_mtime) if KEY_FILE.exists() else datetime.date.today()
+    return _record_expiry(fp, saved + datetime.timedelta(days=KEY_LIFE_DAYS))
+
+
+def _record_expiry(fp, when):
+    EXPIRES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    EXPIRES_FILE.write_text(json.dumps({"expires": when.isoformat(), "key": fp}) + "\n")
+    return when
+
+
+def save_key(key):
+    """Check a new key with Garmin, then save it (readable only by you) with a fresh expiry date."""
+    import datetime
+    key = key.strip()
+    token(key)   # raises GarminError if Garmin refuses it
+    KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
+    KEY_FILE.write_text(key + "\n")
+    KEY_FILE.chmod(0o600)
+    return _record_expiry(_fingerprint(key), datetime.date.today() + datetime.timedelta(days=KEY_LIFE_DAYS))
 
 
 def api_key():
@@ -43,8 +89,8 @@ def request(path, auth, method="GET", params=None):
             return r.read()
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            raise GarminError(f"Garmin refused the key or token (HTTP {e.code}). The key may have "
-                              f"expired: make a new one at {KEY_PAGE}") from e
+            raise GarminError(f"Garmin refused your API key (HTTP {e.code}): it has probably expired. "
+                              f"Make a new one on Garmin's API key page and paste it in.", expired=True) from e
         raise GarminError(f"Garmin API error {e.code} on {path}: {e.read()[:300]!r}") from e
 
 

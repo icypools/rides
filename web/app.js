@@ -93,6 +93,7 @@ async function syncWithGarmin() {
   say("Checking Garmin for new rides…");
   try {
     const r = await (await fetch("api/sync", { method: "POST" })).json();
+    keyNotice(r);
     if (r.error) return say(r.error, "error");
     if (!r.added) { say("Up to date with Garmin."); return setTimeout(() => say(""), 4000); }
     db = await fetchDb();
@@ -102,6 +103,37 @@ async function syncWithGarmin() {
   } catch (e) {
     say("Could not reach the Rides app to sync: " + e.message, "error");
   }
+}
+
+// Garmin API key: a notice from 3 weeks before it expires (or once Garmin refuses it), with a
+// link to Garmin's key page and a box to paste the new key into.
+function keyNotice(r) {
+  const el = document.getElementById("key-notice");
+  const days = r.key_days_left;
+  if (!r.key_expired && !(days <= 21)) { el.hidden = true; return; }
+  const when = r.key_expires ? new Date(r.key_expires + "T12:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
+  el.innerHTML = `<b>${r.key_expired ? "Your Garmin API key has expired, so new rides can't sync."
+      : days <= 0 ? "Your Garmin API key expires today." : `Your Garmin API key expires in ${days} day${days === 1 ? "" : "s"} (${when}).`}</b>
+    Make a new one on <a href="${r.key_page}" target="_blank">Garmin's API key page</a>, then paste it here:
+    <input id="key-new" type="password" placeholder="New API key" size="28"> <button id="key-save">Save key</button>
+    <span id="key-msg" class="muted"></span>`;
+  el.hidden = false;
+  document.getElementById("key-save").onclick = async () => {
+    const key = document.getElementById("key-new").value.trim(), msg = document.getElementById("key-msg");
+    if (!key) return;
+    msg.textContent = "Checking with Garmin…";
+    const res = await (await fetch("api/key", { method: "POST", body: JSON.stringify({ key }) })).json();
+    if (!res.ok) { msg.textContent = res.error; return; }
+    el.hidden = true;
+    say("New Garmin key saved. It's good until " + new Date(res.key_expires + "T12:00").toLocaleDateString() + ".", "ok");
+    setTimeout(() => say(""), 8000);
+    syncWithGarminAgain();
+  };
+}
+async function syncWithGarminAgain() {
+  const r = await (await fetch("api/sync", { method: "POST" })).json();
+  keyNotice(r);
+  if (r.added) { db = await fetchDb(); route(); say(`Added ${r.added} new ride${r.added > 1 ? "s" : ""} from Garmin.`, "ok"); }
 }
 
 // Back navigation: the pages you came through (to enable the Back button) and where you had scrolled.

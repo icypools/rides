@@ -668,6 +668,66 @@
    "length_m": 19138
   },
   {
+   "name": "Ventoux KOM \u00b7 B\u00e9doin to Saint-Est\u00e8ve",
+   "kind": "climb",
+   "world": "france",
+   "start": [
+    -21.731891,
+    166.196037
+   ],
+   "end": [
+    -21.717801,
+    166.220495
+   ],
+   "length_m": 3250,
+   "radius_m": 30
+  },
+  {
+   "name": "Ventoux KOM \u00b7 the forest, Saint-Est\u00e8ve to Chalet Reynard",
+   "kind": "climb",
+   "world": "france",
+   "start": [
+    -21.717801,
+    166.220495
+   ],
+   "end": [
+    -21.660718,
+    166.248912
+   ],
+   "length_m": 8750,
+   "radius_m": 30
+  },
+  {
+   "name": "Ventoux KOM \u00b7 Chalet Reynard to the top",
+   "kind": "climb",
+   "world": "france",
+   "start": [
+    -21.660718,
+    166.248912
+   ],
+   "end": [
+    -21.656025,
+    166.205995
+   ],
+   "length_m": 7092,
+   "radius_m": 30
+  },
+  {
+   "name": "Ventoux \u00b7 Ven-10 climb",
+   "kind": "climb",
+   "world": "france",
+   "start": [
+    -21.734251,
+    166.193352
+   ],
+   "end": [
+    -21.677618,
+    166.243335
+   ],
+   "length_m": 10195,
+   "radius_m": 30
+  },
+  {
    "name": "Innsbruck KOM",
    "kind": "climb",
    "world": "innsbruck",

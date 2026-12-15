@@ -3,6 +3,13 @@
 A private ride log: every ride (Garmin outdoor, Zwift indoor) in one
 SQLite file, and a static web page that reads it in the browser.
 
+**Garmin API key expiry.** Garmin keys last up to a year and the API doesn't report the date, so the
+app records it the first time it sees a key (a year from when the key file was saved) in
+`~/.config/garmin/connect-personal-api-key.expires`. From three weeks before that date, or as soon as
+Garmin refuses the key, a notice at the top of the app links to Garmin's key page and has a box to
+paste the new key; it is checked with Garmin before it is saved, and the date resets. If you picked a
+shorter life on Garmin's page, edit the date in that file.
+
 ## Setup (once)
 
 ```bash

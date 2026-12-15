@@ -80,3 +80,6 @@ thead th[data-dir="desc"]::after { content: " ▼"; font-size: 0.75em; }
 .grade-key i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
 .back { font: inherit; font-size: 14px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; margin-right: -8px; }
 .back:disabled { opacity: 0.35; cursor: default; }
+#key-notice { position: sticky; top: var(--hdr, 52px); z-index: 1050; background: #fff4e5; color: #5c3b00; border-bottom: 1px solid #f0c36d;
+  padding: 10px 24px; font-size: 14px; line-height: 1.8; }
+#key-notice input { font: inherit; padding: 2px 6px; } #key-notice button { font: inherit; padding: 2px 10px; cursor: pointer; }

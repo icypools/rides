@@ -770,11 +770,26 @@ def cmd_open(args, window=False):
                 import garmin
                 with sync_lock:
                     try:
-                        return self.reply(200, {"added": sync_new()})
+                        added = sync_new()
+                        when = garmin.key_expiry()
+                        return self.reply(200, {"added": added, "key_expires": when.isoformat(),
+                                                "key_days_left": (when - dt.date.today()).days,
+                                                "key_page": garmin.KEY_PAGE})
                     except garmin.GarminError as e:
-                        return self.reply(200, {"added": 0, "error": str(e)})
+                        return self.reply(200, {"added": 0, "error": str(e), "key_expired": e.expired,
+                                                "key_page": garmin.KEY_PAGE})
                     except Exception as e:
                         return self.reply(200, {"added": 0, "error": f"Sync failed: {e}"})
+            if self.path.startswith("/api/key"):   # a new Garmin key pasted into the app
+                import garmin
+                n = int(self.headers.get("Content-Length") or 0)
+                key = json.loads(self.rfile.read(n) or b"{}").get("key", "")
+                try:
+                    when = garmin.save_key(key)
+                    return self.reply(200, {"ok": True, "key_expires": when.isoformat()})
+                except garmin.GarminError as e:
+                    return self.reply(200, {"ok": False, "error": "Garmin didn't accept that key. Check you copied "
+                                                         "all of it." if e.expired else str(e)})
             self.reply(404)
 
     server = http.server.ThreadingHTTPServer(
