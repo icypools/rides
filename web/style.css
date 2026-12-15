@@ -91,3 +91,5 @@ thead th[data-dir="desc"]::after { content: " ▼"; font-size: 0.75em; }
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.15); padding: 4px; }
 .dropdown .opt { display: flex; justify-content: space-between; gap: 16px; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 13px; }
 .dropdown .opt:hover { background: var(--line); }
+.near-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 10px; }
+.near-chips:empty { display: none; }

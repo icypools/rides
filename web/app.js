@@ -632,9 +632,10 @@ function segmentsPage() {
       <input id="s-text" type="search" placeholder="Search segments" size="22">
       <span id="s-near-box"><span class="near-wrap"><input id="s-near" type="search" placeholder="Near a place…" size="22" autocomplete="off"><div id="s-near-list" class="dropdown" hidden></div></span>
         <select id="s-radius">${[1, 2, 5, 10, 25].map(r => `<option value="${r}">within ${r} ${imperial ? "mi" : "km"}</option>`).join("")}</select></span>
-      <span id="s-near-at" class="muted"></span>
+
       <span class="count" id="s-count"></span>
     </div>
+    <div id="s-near-at" class="near-chips"></div>
     <div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Distance</th><th class="num">Grade</th>
       <th class="num">Efforts</th><th class="num">Best</th><th class="num">Last ridden</th></tr></thead><tbody id="s-rows"></tbody></table></div>`;
   const saved = JSON.parse(sessionStorage.getItem("segFilter") || "{}");
