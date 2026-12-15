@@ -30,6 +30,8 @@ SPRINT_SPEEDUP = 1.25  # sprint avg speed vs ride avg moving speed
 CLUSTER_R = 80         # m: candidate starts/ends this close are the same segment
 MIN_RIDES = 2          # a route must repeat to become a segment
 MIN_SPRINT_RIDES = 3   # ... and a sprint must have been the ride's sprint at least this often
+BIG_CLIMB_GAIN = 100   # ... except a big climb (this many metres up) is a segment after one ride,
+BIG_KICK_GAIN = 50     # ... and so is a steep pitch gaining this much (the big climb's steep parts)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS segments (
@@ -216,6 +218,19 @@ def candidate(tr, kind, d0, d1):
                 length=tr.d[i1] - tr.d[i0], tr=tr)
 
 
+def gain_m(c):
+    a = c["tr"].alt[c["i0"]:c["i1"] + 1]
+    return float(np.nanmax(a) - np.nanmin(a)) if np.isfinite(a).any() else 0.0
+
+
+def big(c):
+    """A climb big enough to be a segment even if you've only ridden it once."""
+    if c["kind"] != "climb" or c["world"] != "outdoor":
+        return False
+    g = gain_m(c)
+    return g >= BIG_CLIMB_GAIN or (g >= BIG_KICK_GAIN and 100 * g / c["length"] >= KICK_MIN_GRADE)
+
+
 def cluster(cands):
     clusters = []
     for c in sorted(cands, key=lambda c: -c["length"]):
@@ -229,7 +244,7 @@ def cluster(cands):
                 break
         else:
             clusters.append([c])
-    need = lambda cl: MIN_SPRINT_RIDES if cl[0]["kind"] == "sprint" else MIN_RIDES
+    need = lambda cl: MIN_SPRINT_RIDES if cl[0]["kind"] == "sprint" else 1 if big(cl[0]) else MIN_RIDES
     return [cl for cl in clusters if len({c["aid"] for c in cl}) >= need(cl)]
 
 
@@ -613,6 +628,7 @@ def rebuild(con, lookup=lambda lat, lon: None):
     for cl in sorted(clusters, key=len, reverse=True):
         rep = cl[0]
         seg = seg_from(rep["tr"], rep["i0"], rep["i1"], rep["kind"], "auto")
+        seg["big"] = big(rep)
         dup_r = 250
         if any(dist_m(*h["start"], *seg["start"]) < 150 and dist_m(*h["end"], *seg["end"]) < 150 for h in hidden):
             continue
@@ -647,7 +663,7 @@ def rebuild(con, lookup=lambda lat, lon: None):
                         for e in match(seg, tr)]
         else:
             efforts = [e for tr in by_world.get(seg["world"], []) for e in match(seg, tr)]
-        if seg["origin"] == "auto" and len({e["activity_id"] for e in efforts}) < MIN_RIDES:
+        if seg["origin"] == "auto" and len({e["activity_id"] for e in efforts}) < (1 if seg.get("big") else MIN_RIDES):
             continue
         if seg["origin"] == "auto" and seg["kind"] == "sprint" and seg["world"] != "outdoor":
             continue   # Zwift's own sprints (segments.json) are the sprints there

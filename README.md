@@ -114,6 +114,8 @@ Computed at import (and by `rebuild-segments`):
 * **Climb Portal climbs** come from ride titles ("Climb Portal: Mt Fuji at 100% Elevation"):
   bottom of the climb to its highest point, a segment even if ridden once. One segment per climb
   whichever world you entered it from (efforts come from the ride titles); no auto segments on them.
+* **Big climbs ridden once**: auto segments normally need two rides, but an outdoor climb gaining
+  100 m+, or a steep pitch (6%+) gaining 50 m+, is a segment after one ride.
 * **Overlaps** (`prune` in `segments.py`): one segment per stretch of road. An auto segment is
   dropped if it is the same stretch as one already kept, a piece of a longer climb (unless it is a
   kick at least 2% steeper than it, at most two per climb; outdoors also kept if two rides did the
