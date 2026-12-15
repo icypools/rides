@@ -425,6 +425,31 @@ def seg_from(tr, i0, i1, kind, origin, name=None):
     return seg
 
 
+def effort_alt(tr, e, k=5):
+    """(gain, net) in metres over one effort, from that ride's own (smoothed) altitude."""
+    i0, i1 = int(np.searchsorted(tr.t, e["start_t"])), int(np.searchsorted(tr.t, e["end_t"]))
+    a = tr.alt[i0:i1 + 1]
+    a = a[~np.isnan(a)]
+    if len(a) < 3:
+        return None
+    k = min(k, len(a))
+    sm = np.convolve(np.pad(a, (k // 2, k - 1 - k // 2), mode="edge"), np.ones(k) / k, mode="valid")
+    return float(np.clip(np.diff(sm), 0, None).sum()), float(sm[-1] - sm[0])
+
+
+def consensus(seg, efforts, by_aid):
+    """Set the segment's gain and grade to the median over all its efforts, so one ride with bad
+    altitude (a barometer still settling at the start of a ride, say) can't skew them."""
+    vals = [(*v, e["distance_m"]) for e in efforts
+            if e["distance_m"] and (v := effort_alt(by_aid[e["activity_id"]], e))]
+    if not vals:
+        return
+    # Distance, gain and grade all from the efforts themselves, so the header matches the profile.
+    seg["distance_m"] = float(np.median([d for _, _, d in vals]))
+    seg["elev_gain_m"] = float(np.median([g for g, _, _ in vals]))
+    seg["avg_grade"] = float(np.median([100 * n / d for _, n, d in vals]))
+
+
 def auto_name(seg):
     """Fallback name; rebuild() replaces it with a place-based one when it can."""
     where = "" if seg["world"] == "outdoor" else seg["world"].replace("-", " ").title() + " "
@@ -503,6 +528,18 @@ def resolve_named(spec, tracks):
     if not best:
         return None
     _, tr, i0, i1 = best
+    # Start and end at the points nearest the given coordinates, as match() does for efforts;
+    # the first point inside each radius would cut up to a radius off both ends.
+    ds = dist_vec(tr.lat, tr.lon, *s)
+    de = dist_vec(tr.lat, tr.lon, *e)
+    a = i0
+    while a > 0 and ds[a - 1] < r: a -= 1
+    b = i0
+    while b + 1 < i1 and ds[b + 1] < r: b += 1
+    i0 = a + int(np.argmin(ds[a:b + 1]))
+    b = i1
+    while b + 1 < len(de) and de[b + 1] < r: b += 1
+    i1 = i1 + int(np.argmin(de[i1:b + 1]))
     return seg_from(tr, i0, i1, spec.get("kind", "custom"), "named", spec["name"])
 
 
@@ -641,7 +678,7 @@ def rebuild(con, lookup=lambda lat, lon: None):
             continue
         segs.append(seg)
 
-    by_world = {}
+    by_world, by_aid = {}, {tr.aid: tr for tr in tracks}
     for tr in tracks:
         by_world.setdefault(tr.world, []).append(tr)
     con.execute("DELETE FROM segment_efforts")
@@ -672,6 +709,17 @@ def rebuild(con, lookup=lambda lat, lon: None):
         if seg["origin"] == "auto" and efforts and all(PORTAL_RE.match(titles.get(e["activity_id"]) or "") for e in efforts):
             continue
         seg["effs"], seg["rides"] = efforts, {e["activity_id"] for e in efforts}
+        consensus(seg, efforts, by_aid)
+        if seg["origin"] == "auto" and seg["kind"] in ("climb", "descent"):
+            # Only there because one ride's altitude was off: by the median it's not a climb.
+            if classify(seg["kind"], seg["avg_grade"]) != seg["kind"]:
+                print(f"segments: dropped {seg['world']} {seg['kind']} {seg['distance_m'] / 1000:.1f} km "
+                      f"({len(seg['rides'])} rides): only one ride's altitude made it a {seg['kind']} "
+                      f"(median {seg['avg_grade']:.1f}%)")
+                continue
+            seg["kind"] = classify(seg["kind"], seg["avg_grade"])
+        elif seg["origin"] == "auto":
+            seg["kind"] = classify(seg["kind"], seg["avg_grade"])   # e.g. a "sprint" that's really a descent
         found.append(seg)
 
     kept, removed = prune(found)
