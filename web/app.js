@@ -449,7 +449,8 @@ function trendsPage() {
   app.innerHTML = `
     <h1>Trends</h1>
     <div class="toolbar"><select id="range"><option value="52">Last 12 months</option><option value="104">Last 2 years</option>
-      <option value="0">All time (by month)</option></select>
+      <option value="0">All time</option></select>
+      <select id="period"><option value="week">By week</option><option value="month">By month</option></select>
       <select id="metric"><option value="hours">Hours</option><option value="dist">Distance</option></select></div>
     <div class="panel"><div class="chart tall"><canvas id="c-weekly"></canvas></div></div>
     <h2>FTP estimate</h2>
@@ -468,11 +469,12 @@ function trendsPage() {
     const weeks = +document.getElementById("range").value, metric = document.getElementById("metric").value;
     const now = weekStart(Date.now() / 1000);
     const first = weeks ? now - (weeks - 1) * 7 * 864e5 : weekStart(acts[0].start_ts);
-    const monthly = !weeks;
+    const monthly = document.getElementById("period").value === "month";
+    localStorage.setItem("trendPeriod", monthly ? "month" : "week");
     const monthStart = ts => { const d = new Date(ts * 1000); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); };
     const bucket = monthly ? monthStart : weekStart;
     const keys = [];
-    if (monthly) { for (let d = new Date(monthStart(acts[0].start_ts)); d <= Date.now(); d.setMonth(d.getMonth() + 1)) keys.push(d.getTime()); }
+    if (monthly) { for (let d = new Date(monthStart(Math.max(first / 1000, acts[0].start_ts))); d <= Date.now(); d.setMonth(d.getMonth() + 1)) keys.push(d.getTime()); }
     else for (let w = first; w <= now; w += 7 * 864e5) keys.push(weekStart(w / 1000 + 43200));
     const idx = Object.fromEntries(keys.map((k, i) => [k, i]));
     const out = Object.fromEntries(cats.map(c => [c, new Array(keys.length).fill(0)]));
@@ -489,6 +491,8 @@ function trendsPage() {
          tooltip: { filter: it => it.parsed.y > 0, callbacks: { footer: its => "Total: " + its.reduce((t, i) => t + i.parsed.y, 0).toLocaleString(undefined, { maximumFractionDigits: 1 }) } },
          x: { stacked: true, ticks: { maxTicksLimit: 14 } }, y: { stacked: true } });
   };
+  document.getElementById("period").value = localStorage.getItem("trendPeriod") || "week";
+  document.getElementById("period").oninput = drawWeekly;
   document.getElementById("range").oninput = drawWeekly;
   document.getElementById("metric").oninput = drawWeekly;
   drawWeekly();
