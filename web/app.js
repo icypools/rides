@@ -600,6 +600,34 @@ function weekStart(ts) {
 }
 const ymd = ms => new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 
+// Every outdoor route in the chosen time frame on one map (route_lines: a point every ~100 m),
+// zoomed in on the area you rode most then; zoom out to see everywhere else.
+function lifetimeMap() {
+  const el = document.getElementById("life-map"), panel = el.closest(".panel");
+  if (!q1("SELECT 1 x FROM sqlite_master WHERE name = 'route_lines'")) { panel.hidden = panel.previousElementSibling.hidden = true; return () => {}; }
+  const m = L.map(el, { zoomSnap: 0.25, scrollWheelZoom: false, preferCanvas: true });
+  charts.push({ destroy: () => m.remove(), canvas: {} });
+  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
+    { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" }).addTo(m);
+  m.on("click", () => m.scrollWheelZoom.enable());
+  m.on("mouseout", () => m.scrollWheelZoom.disable());
+  const group = L.layerGroup().addTo(m), color = css("--accent");
+  return since => {
+    group.clearLayers();
+    const where = `a.start_ts >= ${Math.floor(since)} AND ${catSql("a.")}`;
+    const lines = q(`SELECT l.line FROM route_lines l JOIN activities a ON a.id = l.activity_id WHERE ${where}`).map(r => JSON.parse(r.line));
+    for (const pts of lines) L.polyline(pts, { color, weight: 2, opacity: 0.35, interactive: false }).addTo(group);
+    // The ~5 km square the most rides passed through, then about 15 km around it.
+    const top = q1(`SELECT CAST(round(c.la * ${CELL} / 0.05) AS INTEGER) x, CAST(round(c.lo * ${CELL} / 0.05) AS INTEGER) y, count(DISTINCT c.activity_id) n
+                    FROM route_cells c JOIN activities a ON a.id = c.activity_id WHERE ${where} GROUP BY x, y ORDER BY n DESC LIMIT 1`);
+    if (top) m.fitBounds([[top.x * 0.05 - 0.12, top.y * 0.05 - 0.15], [top.x * 0.05 + 0.12, top.y * 0.05 + 0.15]]);
+    else if (!m._loaded) m.setView([41.5, -73.5], 8);
+    document.getElementById("life-note").textContent = lines.length
+      ? `${lines.length.toLocaleString()} outdoor ride${lines.length === 1 ? "" : "s"} in this time frame. Click the map to zoom with the scroll wheel or trackpad; zoom out to see everywhere else.`
+      : "No outdoor rides in this time frame.";
+  };
+}
+
 function trendsPage() {
   app.innerHTML = `
     <h1>Trends</h1>
@@ -609,6 +637,9 @@ function trendsPage() {
       <select id="metric"><option value="hours">Hours</option><option value="dist">Distance</option></select></div>
     <div class="panel"><div class="chart tall clickable"><canvas id="c-weekly"></canvas></div>
       <div class="legend-note">Click a bar to see its rides.</div></div>
+    <h2>Everywhere you've ridden</h2>
+    <div class="panel"><div id="life-map" class="life-map"></div>
+      <div class="legend-note" id="life-note">Every outdoor ride. Click the map to zoom with the scroll wheel or trackpad.</div></div>
     <h2>FTP estimate</h2>
     <div class="panel"><div class="chart"><canvas id="c-ftp"></canvas></div>
       <div class="legend-note">95% of your best 20-minute power in the 90 days before each point. Only rides with power count.</div></div>
@@ -620,6 +651,8 @@ function trendsPage() {
   const acts = q(`SELECT start_ts, moving_s, distance_m, category FROM activities WHERE ${catSql()} ORDER BY start_ts`);
   if (!acts.length) { app.innerHTML = "<h1>Trends</h1><p class='muted'>No rides selected. Tick a ride type at the top.</p>"; return; }
   const cats = [...new Set(acts.map(r => r.category))];
+  const drawLifeMap = lifetimeMap();
+  let lastRange = null;
   const drawWeekly = () => {
     charts.filter(c => c.canvas.id === "c-weekly").forEach(c => { c.destroy(); charts.splice(charts.indexOf(c), 1); });
     const weeks = +document.getElementById("range").value, metric = document.getElementById("metric").value;
@@ -627,6 +660,7 @@ function trendsPage() {
     const first = weeks ? now - (weeks - 1) * 7 * 864e5 : weekStart(acts[0].start_ts);
     const monthly = document.getElementById("period").value === "month";
     localStorage.setItem("trendPeriod", monthly ? "month" : "week");
+    if (weeks !== lastRange) { lastRange = weeks; drawLifeMap(weeks ? first / 1000 : 0); }   // the map follows the time frame
     const monthStart = ts => { const d = new Date(ts * 1000); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); };
     const bucket = monthly ? monthStart : weekStart;
     const keys = [];
@@ -659,6 +693,7 @@ function trendsPage() {
   document.getElementById("range").oninput = drawWeekly;
   document.getElementById("metric").oninput = drawWeekly;
   drawWeekly();
+
 
   // FTP estimate: sample every 7 days from the first ride with power
   const b20 = q(`SELECT a.start_ts, b.watts FROM power_bests b JOIN activities a ON a.id = b.activity_id

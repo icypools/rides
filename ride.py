@@ -521,8 +521,30 @@ def fill_route_cells(con):
     return n
 
 
+def fill_route_lines(con):
+    """Each outdoor ride's route with a point about every 100 m, for the lifetime map on Trends
+    (the full second-by-second track is too much to draw for every ride at once)."""
+    con.execute("CREATE TABLE IF NOT EXISTS route_lines (activity_id INTEGER PRIMARY KEY, line TEXT NOT NULL)")
+    con.execute("DELETE FROM route_lines WHERE activity_id NOT IN (SELECT id FROM activities)")
+    todo = [r[0] for r in con.execute("SELECT id FROM activities WHERE world = 'outdoor' AND has_gps "
+                                      "AND id NOT IN (SELECT activity_id FROM route_lines)")]
+    for aid in todo:
+        line, last = [], None
+        for la, lo, d in con.execute("SELECT lat_e6, lon_e6, dist_m FROM records WHERE activity_id = ? "
+                                     "AND lat_e6 IS NOT NULL ORDER BY t", (aid,)):
+            b = (d or 0) // 100
+            if b != last:
+                line.append([round(la / 1e6, 5), round(lo / 1e6, 5)])
+                last = b
+        if len(line) > 1:
+            con.execute("INSERT INTO route_lines VALUES (?, ?)", (aid, json.dumps(line, separators=(",", ":"))))
+    con.commit()
+    return len(todo)
+
+
 def rebuild_segments(con):
     fill_route_cells(con)
+    fill_route_lines(con)
     lookup = place_lookup()
     try:
         segments.rebuild(con, lookup)
