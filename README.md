@@ -28,19 +28,20 @@ A ride that arrives twice (same start time and distance) is imported once.
 
 ## Where the data is
 
-Everything lives in `~/Documents/Rides` (override with `RIDELOG_DATA`), never in this folder:
-
-* `fit/` – original .fit files, the source of truth (`garmin/` and `zwift/` from the
-  Dec 2026 export, `garmin-api/` for rides synced since)
-* `rides.sqlite` – the database, rebuildable from `fit/` at any time (delete it, run `import`)
+* `~/Documents/Rides/` – your rides: one flat folder of unique original .fit files, the
+  source of truth. New rides from Garmin are checked against what you have (same file, or
+  same start time and distance) and only added here if they are new. Override with `RIDELOG_FIT_DIR`.
+* `~/Library/Application Support/Ridelog/` – app data: `rides.sqlite` (rebuildable from the
+  .fit files: delete it and run `ride.py import`), `titles.json` (ride names, which .fit
+  files don't carry) and the Dec 2026 export's manifest.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `ride.py open` | What the Rides app runs: serve the app on localhost, sync on open, stop after the tab closes |
-| `ride.py sync [--since YYYY-MM-DD]` | Download new activities from Garmin as original .fit files into `fit/garmin-api/`, then import them |
-| `ride.py import [folder or .fit ...]` | Import .fit files; files already imported (same SHA-256) are skipped |
+| `ride.py sync [--since YYYY-MM-DD]` | Download new activities from Garmin, keep the ones that are new rides in `~/Documents/Rides` |
+| `ride.py import [folder or .fit ...]` | Import .fit files (default: `~/Documents/Rides`); files already imported (same SHA-256) are skipped, new rides are copied into `~/Documents/Rides` |
 | `ride.py rebuild-segments` | Recompute segments and efforts from the database only |
 
 ## Database

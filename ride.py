@@ -7,8 +7,9 @@ Commands:
   ride.py import [FOLDER_OR_FILE ...]   add .fit files (skips files already imported, by SHA-256)
   ride.py rebuild-segments              recompute segments and efforts from the database only
 
-Data (original .fit files and rides.sqlite) lives in ~/Documents/Rides, or in
-RIDELOG_DATA if that is set. Nothing is stored in this code folder.
+Your rides: one flat folder of unique original .fit files, ~/Documents/Rides
+(or RIDELOG_FIT_DIR). The database and ride titles are rebuildable app data in
+~/Library/Application Support/Ridelog. Nothing is stored in this code folder.
 """
 import argparse
 import datetime as dt
@@ -25,9 +26,10 @@ import fitdecode
 import segments
 
 ROOT = Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get("RIDELOG_DATA", "~/Documents/Rides")).expanduser()
-DB_PATH = DATA_DIR / "rides.sqlite"
-FIT_DIR = DATA_DIR / "fit"          # original .fit files, the source of truth
+FIT_DIR = Path(os.environ.get("RIDELOG_FIT_DIR", "~/Documents/Rides")).expanduser()
+APP_DIR = Path("~/Library/Application Support/Ridelog").expanduser()
+DB_PATH = APP_DIR / "rides.sqlite"
+TITLES = APP_DIR / "titles.json"    # ride titles (not stored in .fit files), by file name
 PORT = 8765
 
 SEMI = 180.0 / 2**31
@@ -186,23 +188,23 @@ def zwift_world(lat, lon, title):
     return best if segments.dist_m(lat, lon, *ZWIFT_WORLDS[best]) < 60_000 else "zwift"
 
 
-def load_sidecar_titles(folder):
-    """Ride titles from sidecar files: manifest.json (the Dec 2026 export, keyed by sha256)
-    and titles.json (written by `sync`, keyed by file name)."""
+def load_titles():
+    """Ride titles: titles.json (by file name) and the Dec 2026 export manifest (by sha256)."""
     titles = {}
-    for m in folder.rglob("titles.json"):
-        try:
-            titles.update(json.loads(m.read_text()))
-        except Exception:
-            pass
-    for m in folder.rglob("manifest.json"):
-        try:
-            for row in json.loads(m.read_text()):
-                if row.get("sha256") and row.get("title"):
-                    titles[row["sha256"]] = row["title"]
-        except Exception:
-            pass
+    if TITLES.exists():
+        titles.update(json.loads(TITLES.read_text()))
+    for m in APP_DIR.rglob("manifest.json"):
+        for row in json.loads(m.read_text()):
+            if row.get("sha256") and row.get("title"):
+                titles[row["sha256"]] = row["title"]
     return titles
+
+
+def save_titles(new):
+    titles = json.loads(TITLES.read_text()) if TITLES.exists() else {}
+    titles.update(new)
+    APP_DIR.mkdir(parents=True, exist_ok=True)
+    TITLES.write_text(json.dumps(titles, indent=1, sort_keys=True))
 
 
 # ---------------------------------------------------------------- parsing
@@ -384,6 +386,7 @@ def insert(con, table, row):
 
 
 def import_file(con, path, titles):
+    """Import one .fit file. A newly imported ride's file is copied into FIT_DIR."""
     sha = sha256_of(path)
     if con.execute("SELECT 1 FROM files WHERE sha256=?", (sha,)).fetchone():
         return "known"
@@ -410,6 +413,13 @@ def import_file(con, path, titles):
                                   note="same start time and distance as an existing ride"))
         return "duplicate"
 
+    keep = FIT_DIR / path.name
+    if path.resolve().parent != FIT_DIR.resolve():
+        if keep.exists() and sha256_of(keep) != sha:
+            keep = FIT_DIR / f"{path.stem}_{sha[:8]}.fit"
+        FIT_DIR.mkdir(parents=True, exist_ok=True)
+        keep.write_bytes(path.read_bytes())
+    base["path"] = str(keep)
     insert(con, "files", dict(base, status="imported"))
     aid = insert(con, "activities", dict(act, file_sha256=sha))
     con.execute("UPDATE files SET activity_id=? WHERE sha256=?", (aid, sha))
@@ -452,11 +462,10 @@ def import_file(con, path, titles):
 
 
 def import_paths(paths):
-    files, titles = [], {}
+    files, titles = [], load_titles()
     for p in paths:
         p = Path(p).expanduser()
         if p.is_dir():
-            titles.update(load_sidecar_titles(p))
             files += sorted(x for x in p.rglob("*") if x.suffix.lower() == ".fit")
         elif p.suffix.lower() == ".fit":
             files.append(p)
@@ -482,17 +491,31 @@ def import_paths(paths):
 
 
 def sync_new(since=None):
-    """Download new rides from Garmin and import them. Returns the number of rides added."""
+    """Download new rides from Garmin and import them. Returns the number of rides added.
+    Downloads go to a temporary folder; only rides that are new (not a duplicate of one
+    you have) are kept, in FIT_DIR."""
+    import tempfile
     import garmin
+    con = connect()
+    con.execute("CREATE TABLE IF NOT EXISTS garmin_seen (garmin_id TEXT PRIMARY KEY, seen_at TEXT)")
+    seen = {r[0] for r in con.execute("SELECT garmin_id FROM garmin_seen")}
+    last = con.execute("SELECT max(start_ts) FROM activities").fetchone()[0]
+    con.close()
     if not since:
-        con = connect()
-        last = con.execute("SELECT max(start_ts) FROM activities").fetchone()[0]
-        con.close()
         since = (dt.date.fromtimestamp(last) - dt.timedelta(days=2)).isoformat() if last else "2000-01-01"
-    dest = FIT_DIR / "garmin-api"
-    new = garmin.sync(dest, since)
-    print(f"{len(new)} new file(s) from Garmin")
-    return import_paths(new).get("imported", 0) if new else 0
+    with tempfile.TemporaryDirectory() as tmp:
+        got = garmin.sync(Path(tmp), since, seen)
+        print(f"{len(got)} new file(s) from Garmin")
+        if not got:
+            return 0
+        save_titles({p.name: t for _, p, t in got if t})
+        added = import_paths([p for _, p, _ in got]).get("imported", 0)
+    con = connect()
+    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+    con.executemany("INSERT OR IGNORE INTO garmin_seen VALUES (?, ?)", [(aid, now) for aid, _, _ in got])
+    con.commit()
+    con.close()
+    return added
 
 
 def cmd_import(args):

@@ -86,26 +86,19 @@ def download_fit(bearer, activity_id):
         return [(Path(n).name, z.read(n)) for n in z.namelist() if n.lower().endswith(".fit")]
 
 
-def sync(dest, since):
-    """Download every activity since `since` that is not yet in `dest`. Returns new file paths."""
-    dest.mkdir(parents=True, exist_ok=True)
-    have = {p.stem.split("_")[-1] for p in dest.glob("*.fit")}
+def sync(dest, since, seen):
+    """Download activities since `since` whose Garmin id is not in `seen` into `dest`.
+    Returns [(garmin_id, path, title)]."""
     bearer = token(api_key())
-    new = []
-    titles_file = dest / "titles.json"
-    titles = json.loads(titles_file.read_text()) if titles_file.exists() else {}
+    out = []
     for a in list_activities(bearer, since):
         aid = str(a.get("activityId") or a.get("activity_id") or "")
-        if not aid or aid in have:
+        if not aid or aid in seen:
             continue
         day = str(a.get("startTimeLocal") or a.get("startTimeGMT") or "")[:10] or "unknown"
         for i, (_, data) in enumerate(download_fit(bearer, aid)):
             p = dest / f"{day}_{aid}{'' if i == 0 else f'-{i}'}.fit"
             p.write_bytes(data)
-            new.append(p)
-            if a.get("activityName"):
-                titles[p.name] = a["activityName"]
+            out.append((aid, p, a.get("activityName")))
             print(f"downloaded {p.name}  {a.get('activityName') or ''}")
-        have.add(aid)
-    titles_file.write_text(json.dumps(titles, indent=1))
-    return new
+    return out

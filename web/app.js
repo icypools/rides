@@ -32,6 +32,7 @@ const fmt = {
   dateTime: ts => new Date(ts * 1000).toLocaleString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }),
   durLabel: d => d < 60 ? d + "s" : d < 3600 ? d / 60 + "m" : d / 3600 + "h",
 };
+const kindBadge = indoor => indoor ? '<span class="badge zwift">Zwift</span>' : '<span class="badge outdoor">Outdoor</span>';
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -148,7 +149,7 @@ function ridesPage() {
     </div>
     <div class="scroll"><table><thead><tr>
       <th>Date</th><th>Title</th><th></th><th class="num">Distance</th><th class="num">Time</th>
-      <th class="num">Elev</th><th class="num">Speed</th><th class="num">Avg W</th><th class="num">NP</th><th class="num">HR</th>
+      <th class="num">Elev</th><th class="num">Speed</th><th class="num">Avg W</th><th class="num" title="Normalized power: your average power weighted for surges, a better measure of effort than plain average">NP</th><th class="num">HR</th>
     </tr></thead><tbody id="rows"></tbody></table></div>`;
   const f = JSON.parse(sessionStorage.getItem("rideFilter") || "{}");
   ["src", "year", "text"].forEach(k => { if (f[k]) document.getElementById("f-" + k).value = f[k]; });
@@ -160,14 +161,14 @@ function ridesPage() {
     if (src !== "") { where.push("indoor = ?"); p.push(+src); }
     if (year) { where.push("strftime('%Y', start_ts, 'unixepoch', 'localtime') = ?"); p.push(year); }
     if (text) { where.push("title LIKE ?"); p.push(`%${text}%`); }
-    const rows = q(`SELECT id, start_ts, title, source, distance_m, moving_s, ascent_m, avg_speed, avg_power, np, avg_hr
+    const rows = q(`SELECT id, start_ts, title, indoor, distance_m, moving_s, ascent_m, avg_speed, avg_power, np, avg_hr
       FROM activities ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY start_ts DESC`, p);
     const tot = rows.reduce((a, r) => (a.d += r.distance_m || 0, a.t += r.moving_s || 0, a), { d: 0, t: 0 });
     document.getElementById("count").textContent =
       `${rows.length} rides · ${fmt.dist(tot.d)} ${fmt.distU()} · ${Math.round(tot.t / 3600)} h`;
     document.getElementById("rows").innerHTML = rows.map(r => `<tr data-id="${r.id}">
       <td>${fmt.date(r.start_ts)}</td><td class="title">${esc(r.title)}</td>
-      <td><span class="badge ${r.source}">${r.source === "zwift" ? "Zwift" : "Garmin"}</span></td>
+      <td>${kindBadge(r.indoor)}</td>
       <td class="num">${fmt.dist(r.distance_m)} ${fmt.distU()}</td><td class="num">${fmt.dur(r.moving_s)}</td>
       <td class="num">${fmt.elev(r.ascent_m)} ${fmt.elevU()}</td><td class="num">${fmt.speed(r.avg_speed)}</td>
       <td class="num">${fmt.int(r.avg_power)}</td><td class="num">${fmt.int(r.np)}</td><td class="num">${fmt.int(r.avg_hr)}</td></tr>`).join("");
@@ -230,7 +231,7 @@ function ridePage(id) {
   const hasGps = a.has_gps;
   app.innerHTML = `
     <h1>${esc(a.title)}</h1>
-    <div class="sub">${fmt.dateTime(a.start_ts)} · <span class="badge ${a.source}">${a.source === "zwift" ? "Zwift" : "Garmin"}</span>
+    <div class="sub">${fmt.dateTime(a.start_ts)} · ${kindBadge(a.indoor)}
       ${a.indoor ? esc(a.world.replace(/-/g, " ")) : ""} · ${esc(a.device_product || "")}</div>
     <div class="stats">
       ${stat(fmt.dist(a.distance_m) + " " + fmt.distU(), "Distance")}
@@ -245,8 +246,7 @@ function ridePage(id) {
     </div>
     ${hasGps ? `<div id="map" class="map"></div>${a.indoor ? '<div class="legend-note">White roads are every route you have ridden in this Zwift world.</div>' : ""}` : ""}
     <h2>Ride data</h2>
-    <div class="panel"><div class="chart tall"><canvas id="c-ride"></canvas></div>
-      <div class="legend-note">Click legend items to show or hide a line.</div></div>
+    <div class="panel" id="ride-charts"><div class="readout" id="readout">Hover a chart to see that moment on every chart and on the map.</div></div>
     ${bests.length ? `<h2>Best power</h2><div class="panel"><div class="chart"><canvas id="c-bests"></canvas></div></div>` : ""}
     ${efforts.length ? `<h2>Segments</h2><div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Time</th>
       <th class="num">Speed</th><th class="num">Avg W</th><th class="num">HR</th><th class="num">Rank</th></tr></thead><tbody id="efforts">
@@ -280,29 +280,8 @@ function ridePage(id) {
     else dot.setLatLng(ll);
   };
   const hideDot = () => { if (dot) { dot.remove(); dot = null; } };
-  const ds = [];
-  const series = (key, scale, label, color, axis, hidden) => {
-    if (!recs.some(r => r[key] != null && r[key] !== 0)) return;
-    ds.push({ label, data: recs.map(r => ({ x: r.t, y: r[key] == null ? null : r[key] * scale })), borderColor: color,
-      backgroundColor: color, yAxisID: axis, hidden, spanGaps: 10 });
-  };
-  series("power", 1, "Power (W)", css("--power"), "y");
-  series("hr", 1, "Heart rate", css("--hr"), "y");
-  series("cadence", 1, "Cadence", css("--cad"), "y", !!a.has_power);
-  series("speed_cms", imperial ? 0.02236936 : 0.036, `Speed (${fmt.speedU()})`, css("--speed"), "y", !!a.has_power);
-  series("alt_dm", imperial ? 0.328084 : 0.1, `Elevation (${fmt.elevU()})`, css("--alt"), "y2");
-  if (ds.length) {
-    const alt = ds.find(d => d.yAxisID === "y2");
-    if (alt) { alt.spanGaps = true; alt.fill = "origin"; alt.backgroundColor = css("--alt") + "33"; alt.borderWidth = 1; alt.order = 10; }
-    lineChart(document.getElementById("c-ride"), ds, {
-      parsing: false, decimate: true,
-      x: { type: "linear", ticks: { callback: v => fmt.dur(v), maxTicksLimit: 10 }, min: 0, max: recs.at(-1).t },
-      scales: { y2: { position: "right", grid: { display: false } } },
-      tooltip: { callbacks: { title: it => fmt.dur(it[0].parsed.x) } },
-      onHover: (evt, _els, chart) => showAt(chart.scales.x.getValueForPixel(evt.x)),
-    });
-    document.getElementById("c-ride").addEventListener("mouseleave", hideDot);
-  }
+  hoverHooks = { show: showAt, hide: hideDot };
+  rideCharts(recs, a);
   if (bests.length) {
     const allTime = Object.fromEntries(q("SELECT duration_s, max(watts) w FROM power_bests GROUP BY duration_s").map(r => [r.duration_s, r.w]));
     lineChart(document.getElementById("c-bests"), [
@@ -312,6 +291,98 @@ function ridePage(id) {
   }
   const et = document.getElementById("efforts");
   if (et) et.onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/segment/" + tr.dataset.sid; };
+}
+
+let hoverHooks = { show() {}, hide() {} };
+
+// One short chart per metric, sharing a time axis. Hovering any of them marks the same
+// moment on all charts (line and dot), in the readout, and on the map.
+function rideCharts(recs, a) {
+  const panel = document.getElementById("ride-charts");
+  const readout = document.getElementById("readout");
+  const step = Math.max(1, Math.ceil(recs.length / 1500));
+  const pts = recs.filter((_, i) => i % step === 0);
+  const metrics = [
+    { key: "power", k: 1, label: "Power", unit: "W", color: css("--power") },
+    { key: "hr", k: 1, label: "Heart rate", unit: "bpm", color: css("--hr") },
+    { key: "cadence", k: 1, label: "Cadence", unit: "rpm", color: css("--cad") },
+    { key: "speed_cms", k: imperial ? 0.02236936 : 0.036, label: "Speed", unit: fmt.speedU(), color: css("--speed"), dp: 1 },
+    { key: "alt_dm", k: imperial ? 0.328084 : 0.1, label: "Elevation", unit: fmt.elevU(), color: css("--alt"), fill: true },
+  ].filter(m => recs.some(r => r[m.key] != null && r[m.key] !== 0));
+  if (!metrics.length) { panel.innerHTML = '<p class="muted">No recorded data.</p>'; return; }
+  let hoverT = null;
+  const nearest = (data, t) => {
+    let lo = 0, hi = data.length - 1;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (data[mid].x < t) lo = mid + 1; else hi = mid; }
+    if (lo > 0 && t - data[lo - 1].x < data[lo].x - t) lo--;
+    return lo;
+  };
+  const marker = {
+    id: "marker",
+    afterDatasetsDraw(chart) {
+      if (hoverT == null) return;
+      const { ctx, chartArea: ar, scales: { x, y } } = chart;
+      const data = chart.data.datasets[0].data;
+      const i = nearest(data, hoverT);
+      const px = x.getPixelForValue(hoverT);
+      ctx.save();
+      ctx.strokeStyle = css("--muted"); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(px, ar.top); ctx.lineTo(px, ar.bottom); ctx.stroke();
+      if (data[i] && data[i].y != null) {
+        ctx.fillStyle = chart.data.datasets[0].borderColor; ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(x.getPixelForValue(data[i].x), y.getPixelForValue(data[i].y), 5, 0, 2 * Math.PI);
+        ctx.fill(); ctx.stroke();
+      }
+      ctx.restore();
+    },
+  };
+  const all = [];
+  metrics.forEach((m, idx) => {
+    const last = idx === metrics.length - 1;
+    const box = document.createElement("div");
+    box.className = "mini";
+    box.innerHTML = `<div class="mini-label" style="color:${m.color}">${m.label} <span class="muted">${m.unit}</span></div>
+      <div class="mini-chart${last ? " last" : ""}"><canvas></canvas></div>`;
+    panel.appendChild(box);
+    m.data = pts.map(r => ({ x: r.t, y: r[m.key] == null ? null : r[m.key] * m.k }));
+    const c = new Chart(box.querySelector("canvas"), {
+      type: "line",
+      data: { datasets: [{ data: m.data, borderColor: m.color, backgroundColor: m.fill ? m.color + "33" : m.color,
+        fill: !!m.fill, spanGaps: m.fill ? true : Math.max(30, step * 10), borderWidth: 1.2, pointRadius: 0 }] },
+      options: {
+        animation: false, responsive: true, maintainAspectRatio: false, parsing: false, events: [],
+        layout: { padding: { left: 16, right: 28 } },
+        plugins: { legend: { display: false }, tooltip: { enabled: false } },
+        scales: {
+          x: { type: "linear", min: 0, max: recs.at(-1).t, ticks: { display: last, callback: v => fmt.dur(v), maxTicksLimit: 10 } },
+          y: { beginAtZero: m.key !== "alt_dm", ticks: { maxTicksLimit: 3 }, afterFit: s => { s.width = 48; } },
+        },
+      },
+      plugins: [marker],
+    });
+    charts.push(c); all.push(c);
+  });
+  const show = t => {
+    hoverT = Math.max(0, Math.min(t, recs.at(-1).t));
+    all.forEach(c => c.draw());
+    readout.innerHTML = `<b>${fmt.dur(hoverT)}</b>` + metrics.map(m => {
+      const v = m.data[nearest(m.data, hoverT)]?.y;
+      return ` · <span style="color:${m.color}">${v == null ? "–" : m.dp ? v.toFixed(m.dp) : Math.round(v).toLocaleString()} ${m.unit}</span>`;
+    }).join("");
+    hoverHooks.show(hoverT);
+  };
+  const hide = () => {
+    hoverT = null; all.forEach(c => c.draw()); hoverHooks.hide();
+    readout.textContent = "Hover a chart to see that moment on every chart and on the map.";
+  };
+  all.forEach(c => {
+    c.canvas.addEventListener("mousemove", e => show(c.scales.x.getValueForPixel(e.offsetX)));
+    c.canvas.addEventListener("touchmove", e => {
+      const r = c.canvas.getBoundingClientRect();
+      show(c.scales.x.getValueForPixel(e.touches[0].clientX - r.left)); e.preventDefault();
+    }, { passive: false });
+  });
+  panel.addEventListener("mouseleave", hide);
 }
 
 // ------------------------------------------------------------ trends
