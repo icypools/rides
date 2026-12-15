@@ -31,9 +31,23 @@ A ride that arrives twice (same start time and distance) is imported once.
 * `~/Documents/Rides/` – your rides: one flat folder of unique original .fit files, the
   source of truth. New rides from Garmin are checked against what you have (same file, or
   same start time and distance) and only added here if they are new. Override with `RIDELOG_FIT_DIR`.
+* `~/Documents/Rides/rides-backup.sqlite` – a copy of the database, refreshed after every
+  change, so iCloud has it. If the app data below is missing (new Mac), it is restored from here.
 * `~/Library/Application Support/Ridelog/` – app data: `rides.sqlite` (rebuildable from the
   .fit files: delete it and run `ride.py import`), `titles.json` (ride names, which .fit
-  files don't carry) and the Dec 2026 export's manifest.
+  files don't carry), the Dec 2026 export's manifest and `peloton-workouts.csv`.
+  The live database stays out of iCloud because syncing a database while it is being
+  written can corrupt it.
+
+## Peloton
+
+`ride.py import-peloton ~/Downloads/<name>_workouts.csv` adds cycling classes from
+Peloton's workout CSV export (Peloton profile → Workouts → Download). The CSV only has
+class totals (output, average watts, cadence, distance, heart rate), so Peloton rides have
+no charts or map. Re-importing a newer export adds only new classes.
+
+In the app, the Outdoor / Zwift / Peloton checkboxes at the top choose which rides count
+in the ride list and trends.
 
 ## Commands
 

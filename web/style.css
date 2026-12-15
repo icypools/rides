@@ -1,7 +1,7 @@
 :root {
   --bg: #f7f7f5; --panel: #fff; --text: #1d1d1b; --muted: #6b6b66; --line: #e4e3de;
   --accent: #e8590c; --power: #7048e8; --hr: #e03131; --cad: #1c7ed6; --alt: #868e96; --speed: #2b8a3e;
-  --zwift: #f76707; --garmin: #1971c2;
+  --zwift: #f76707; --garmin: #1971c2; --outdoor: #1971c2; --peloton: #c92a2a; --indoor: #868e96;
 }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #151514; --panel: #1f1f1d; --text: #ecebe6; --muted: #9a9993; --line: #33332f; }
@@ -31,7 +31,7 @@ tbody tr { cursor: pointer; }
 tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 td.title { white-space: normal; min-width: 200px; }
 .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; color: #fff; font-weight: 600; }
-.badge.zwift { background: var(--zwift); } .badge.garmin, .badge.outdoor { background: var(--garmin); }
+.badge.zwift { background: var(--zwift); } .badge.garmin, .badge.outdoor { background: var(--garmin); } .badge.peloton { background: var(--peloton); } .badge.indoor { background: var(--indoor); }
 .badge.pr { background: #f59f00; } .badge.climb { background: #5c940d; } .badge.sprint { background: #c2255c; } .badge.custom { background: #495057; }
 .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; margin: 16px 0; }
 .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
@@ -55,3 +55,6 @@ code { font-size: 12px; background: var(--bg); padding: 2px 5px; border-radius: 
 .mini-label { font-size: 12px; font-weight: 600; }
 .mini-chart { position: relative; height: 90px; }
 .mini-chart.last { height: 110px; }
+#cats { display: flex; gap: 12px; font-size: 13px; color: var(--muted); }
+#cats label { display: flex; align-items: center; gap: 4px; cursor: pointer; }
+@media (max-width: 700px) { #cats { display: none; } }

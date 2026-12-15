@@ -32,7 +32,21 @@ const fmt = {
   dateTime: ts => new Date(ts * 1000).toLocaleString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }),
   durLabel: d => d < 60 ? d + "s" : d < 3600 ? d / 60 + "m" : d / 3600 + "h",
 };
-const kindBadge = indoor => indoor ? '<span class="badge zwift">Zwift</span>' : '<span class="badge outdoor">Outdoor</span>';
+const CATS = { outdoor: "Outdoor", zwift: "Zwift", peloton: "Peloton", indoor: "Other indoor" };
+const kindBadge = cat => `<span class="badge ${cat}">${CATS[cat] || cat}</span>`;
+// Which kinds of ride to include everywhere in the app (header checkboxes), saved between visits.
+let shown = new Set(JSON.parse(localStorage.getItem("shownCats") || '["outdoor","zwift","peloton","indoor"]'));
+const catSql = (alias = "") => `${alias}category IN (${[...shown].map(c => `'${c.replace(/'/g, "")}'`).join(",") || "''"})`;
+function catBoxes() {
+  const present = q("SELECT category c, count(*) n FROM activities GROUP BY 1 ORDER BY n DESC");
+  const el = document.getElementById("cats");
+  el.innerHTML = present.map(r => `<label><input type="checkbox" value="${r.c}" ${shown.has(r.c) ? "checked" : ""}> ${CATS[r.c] || r.c}</label>`).join("");
+  el.onchange = () => {
+    shown = new Set([...el.querySelectorAll("input:checked")].map(i => i.value));
+    localStorage.setItem("shownCats", JSON.stringify([...shown]));
+    route();
+  };
+}
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -91,6 +105,7 @@ async function load() {
   SQL = await initSqlJs({ locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}` });
   db = await fetchDb(document.getElementById("loading"));
   window.addEventListener("hashchange", route);
+  catBoxes();
   route();
   syncWithGarmin();
 }
@@ -142,7 +157,6 @@ function ridesPage() {
   const years = q("SELECT DISTINCT strftime('%Y', start_ts, 'unixepoch', 'localtime') y FROM activities ORDER BY y DESC").map(r => r.y);
   app.innerHTML = `
     <div class="toolbar">
-      <select id="f-src"><option value="">All rides</option><option value="0">Outdoor</option><option value="1">Indoor (Zwift)</option></select>
       <select id="f-year"><option value="">All years</option>${years.map(y => `<option>${y}</option>`).join("")}</select>
       <input id="f-text" placeholder="Search titles" size="22">
       <span class="count" id="count"></span>
@@ -152,23 +166,23 @@ function ridesPage() {
       <th class="num">Elev</th><th class="num">Speed</th><th class="num">Avg W</th><th class="num" title="Normalized power: your average power weighted for surges, a better measure of effort than plain average">NP</th><th class="num">HR</th>
     </tr></thead><tbody id="rows"></tbody></table></div>`;
   const f = JSON.parse(sessionStorage.getItem("rideFilter") || "{}");
-  ["src", "year", "text"].forEach(k => { if (f[k]) document.getElementById("f-" + k).value = f[k]; });
+  ["year", "text"].forEach(k => { if (f[k]) document.getElementById("f-" + k).value = f[k]; });
   const render = () => {
-    const src = document.getElementById("f-src").value, year = document.getElementById("f-year").value,
+    const year = document.getElementById("f-year").value,
       text = document.getElementById("f-text").value.trim();
-    sessionStorage.setItem("rideFilter", JSON.stringify({ src, year, text }));
+    sessionStorage.setItem("rideFilter", JSON.stringify({ year, text }));
     const where = [], p = [];
-    if (src !== "") { where.push("indoor = ?"); p.push(+src); }
+    where.push(catSql());
     if (year) { where.push("strftime('%Y', start_ts, 'unixepoch', 'localtime') = ?"); p.push(year); }
     if (text) { where.push("title LIKE ?"); p.push(`%${text}%`); }
-    const rows = q(`SELECT id, start_ts, title, indoor, distance_m, moving_s, ascent_m, avg_speed, avg_power, np, avg_hr
+    const rows = q(`SELECT id, start_ts, title, category, distance_m, moving_s, ascent_m, avg_speed, avg_power, np, avg_hr
       FROM activities ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY start_ts DESC`, p);
     const tot = rows.reduce((a, r) => (a.d += r.distance_m || 0, a.t += r.moving_s || 0, a), { d: 0, t: 0 });
     document.getElementById("count").textContent =
       `${rows.length} rides · ${fmt.dist(tot.d)} ${fmt.distU()} · ${Math.round(tot.t / 3600)} h`;
     document.getElementById("rows").innerHTML = rows.map(r => `<tr data-id="${r.id}">
       <td>${fmt.date(r.start_ts)}</td><td class="title">${esc(r.title)}</td>
-      <td>${kindBadge(r.indoor)}</td>
+      <td>${kindBadge(r.category)}</td>
       <td class="num">${fmt.dist(r.distance_m)} ${fmt.distU()}</td><td class="num">${fmt.dur(r.moving_s)}</td>
       <td class="num">${fmt.elev(r.ascent_m)} ${fmt.elevU()}</td><td class="num">${fmt.speed(r.avg_speed)}</td>
       <td class="num">${fmt.int(r.avg_power)}</td><td class="num">${fmt.int(r.np)}</td><td class="num">${fmt.int(r.avg_hr)}</td></tr>`).join("");
@@ -231,8 +245,8 @@ function ridePage(id) {
   const hasGps = a.has_gps;
   app.innerHTML = `
     <h1>${esc(a.title)}</h1>
-    <div class="sub">${fmt.dateTime(a.start_ts)} · ${kindBadge(a.indoor)}
-      ${a.indoor ? esc(a.world.replace(/-/g, " ")) : ""} · ${esc(a.device_product || "")}</div>
+    <div class="sub">${fmt.dateTime(a.start_ts)} · ${kindBadge(a.category)}
+      ${a.category === "zwift" ? esc(a.world.replace(/-/g, " ")) : ""} · ${esc(a.device_product || "")}</div>
     <div class="stats">
       ${stat(fmt.dist(a.distance_m) + " " + fmt.distU(), "Distance")}
       ${stat(fmt.dur(a.moving_s), "Moving time")}
@@ -309,7 +323,10 @@ function rideCharts(recs, a) {
     { key: "speed_cms", k: imperial ? 0.02236936 : 0.036, label: "Speed", unit: fmt.speedU(), color: css("--speed"), dp: 1 },
     { key: "alt_dm", k: imperial ? 0.328084 : 0.1, label: "Elevation", unit: fmt.elevU(), color: css("--alt"), fill: true },
   ].filter(m => recs.some(r => r[m.key] != null && r[m.key] !== 0));
-  if (!metrics.length) { panel.innerHTML = '<p class="muted">No recorded data.</p>'; return; }
+  if (!metrics.length) {
+    panel.innerHTML = `<p class="muted">${a.category === "peloton" ? "Peloton's export only has class totals, not second-by-second data." : "No recorded data."}</p>`;
+    return;
+  }
   let hoverT = null;
   const nearest = (data, t) => {
     let lo = 0, hi = data.length - 1;
@@ -408,7 +425,9 @@ function trendsPage() {
     <h2>Best efforts over time</h2>
     <div class="panel"><div class="chart tall"><canvas id="c-bests-time"></canvas></div>
       <div class="legend-note">Best of each month.</div></div>`;
-  const acts = q("SELECT start_ts, moving_s, distance_m, indoor FROM activities ORDER BY start_ts");
+  const acts = q(`SELECT start_ts, moving_s, distance_m, category FROM activities WHERE ${catSql()} ORDER BY start_ts`);
+  if (!acts.length) { app.innerHTML = "<h1>Trends</h1><p class='muted'>No rides selected. Tick a ride type at the top.</p>"; return; }
+  const cats = [...new Set(acts.map(r => r.category))];
   const drawWeekly = () => {
     charts.filter(c => c.canvas.id === "c-weekly").forEach(c => { c.destroy(); charts.splice(charts.indexOf(c), 1); });
     const weeks = +document.getElementById("range").value, metric = document.getElementById("metric").value;
@@ -416,16 +435,15 @@ function trendsPage() {
     const first = weeks ? now - (weeks - 1) * 7 * 864e5 : weekStart(acts[0].start_ts);
     const keys = []; for (let w = first; w <= now; w += 7 * 864e5) keys.push(weekStart(w / 1000 + 43200));
     const idx = Object.fromEntries(keys.map((k, i) => [k, i]));
-    const out = [new Array(keys.length).fill(0), new Array(keys.length).fill(0)];
+    const out = Object.fromEntries(cats.map(c => [c, new Array(keys.length).fill(0)]));
     for (const r of acts) {
       const i = idx[weekStart(r.start_ts)];
       if (i == null) continue;
-      out[r.indoor][i] += metric === "hours" ? (r.moving_s || 0) / 3600 : (r.distance_m || 0) / (imperial ? 1609.344 : 1000);
+      out[r.category][i] += metric === "hours" ? (r.moving_s || 0) / 3600 : (r.distance_m || 0) / (imperial ? 1609.344 : 1000);
     }
     const round = v => Math.round(v * 10) / 10;
     lineChart(document.getElementById("c-weekly"), [
-      { label: "Outdoor", data: out[0].map(round), backgroundColor: css("--garmin"), stack: "s" },
-      { label: "Indoor (Zwift)", data: out[1].map(round), backgroundColor: css("--zwift"), stack: "s" },
+      ...cats.map(c => ({ label: CATS[c] || c, data: out[c].map(round), backgroundColor: css("--" + c), stack: "s" })),
     ], { type: "bar", labels: keys.map(ymd), zero: true, yTitle: metric === "hours" ? "hours" : fmt.distU(),
          x: { stacked: true, ticks: { maxTicksLimit: 14 } }, y: { stacked: true } });
   };
@@ -435,7 +453,7 @@ function trendsPage() {
 
   // FTP estimate: sample every 7 days from the first ride with power
   const b20 = q(`SELECT a.start_ts, b.watts FROM power_bests b JOIN activities a ON a.id = b.activity_id
-                 WHERE b.duration_s = 1200 ORDER BY a.start_ts`);
+                 WHERE b.duration_s = 1200 AND ${catSql("a.")} ORDER BY a.start_ts`);
   if (b20.length) {
     const pts = [];
     for (let t = b20[0].start_ts; t <= Date.now() / 1000 + 86400 * 7; t += 7 * 86400) {
@@ -450,8 +468,8 @@ function trendsPage() {
   // Power curve: all time vs last 90 days vs last 365 days
   const nowS = Date.now() / 1000;
   const curve = since => Object.fromEntries(q(`SELECT duration_s, max(watts) w FROM power_bests b JOIN activities a ON a.id = b.activity_id
-      WHERE a.start_ts >= ? GROUP BY duration_s`, [since]).map(r => [r.duration_s, Math.round(r.w)]));
-  const durs = q("SELECT DISTINCT duration_s d FROM power_bests ORDER BY d").map(r => r.d);
+      WHERE a.start_ts >= ? AND ${catSql("a.")} GROUP BY duration_s`, [since]).map(r => [r.duration_s, Math.round(r.w)]));
+  const durs = q(`SELECT DISTINCT duration_s d FROM power_bests b JOIN activities a ON a.id = b.activity_id WHERE ${catSql("a.")} ORDER BY d`).map(r => r.d);
   const all = curve(0), y1 = curve(nowS - 365 * 86400), d90 = curve(nowS - 90 * 86400);
   lineChart(document.getElementById("c-curve"), [
     { label: "All time", data: durs.map(d => all[d] ?? null), borderColor: css("--muted"), backgroundColor: css("--muted") },
@@ -461,7 +479,7 @@ function trendsPage() {
 
   // Monthly bests for 5s / 1m / 5m / 20m
   const monthly = q(`SELECT strftime('%Y-%m', a.start_ts, 'unixepoch', 'localtime') m, b.duration_s d, max(b.watts) w
-      FROM power_bests b JOIN activities a ON a.id = b.activity_id WHERE b.duration_s IN (5, 60, 300, 1200) GROUP BY m, d ORDER BY m`);
+      FROM power_bests b JOIN activities a ON a.id = b.activity_id WHERE b.duration_s IN (5, 60, 300, 1200) AND ${catSql("a.")} GROUP BY m, d ORDER BY m`);
   const months = [...new Set(monthly.map(r => r.m))];
   const colors = { 5: css("--hr"), 60: css("--accent"), 300: css("--cad"), 1200: css("--power") };
   lineChart(document.getElementById("c-bests-time"), [5, 60, 300, 1200].map(d => ({
@@ -492,7 +510,7 @@ function segmentsPage() {
     const rows = q(`SELECT s.*, min(e.elapsed_s) best, max(a.start_ts) last FROM segments s
         JOIN segment_efforts e ON e.segment_id = s.id JOIN activities a ON a.id = e.activity_id
         WHERE s.world = ? ${kind ? "AND (s.kind = ? OR s.kind = 'custom')" : ""} GROUP BY s.id
-        ORDER BY s.origin = 'named' DESC, s.effort_count DESC`, kind ? [world, kind] : [world]);
+        ORDER BY s.origin = 'named' DESC, s.effort_count DESC, s.id`, kind ? [world, kind] : [world]);
     document.getElementById("s-count").textContent = `${rows.length} segments`;
     document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}</td>
       <td><span class="badge ${s.kind}">${s.kind}</span></td><td class="num">${fmt.dist(s.distance_m)} ${fmt.distU()}</td>

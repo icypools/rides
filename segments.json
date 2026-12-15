@@ -1,12 +1,327 @@
 {
-  "_help": "Named segments. Each needs a name and start/end [lat, lon]; world is 'outdoor' or a Zwift world (watopia, france, ...). An auto-detected segment within 150 m of a named one is replaced by it. Run `./ride.py rebuild-segments` after editing.",
-  "segments": [
-    {
-      "name": "Alpe du Zwift",
-      "kind": "climb",
-      "world": "watopia",
-      "start": [-11.685813, 166.924042],
-      "end": [-11.682480, 166.890071]
-    }
-  ]
+ "_help": "Named segments. Each needs a name and start/end [lat, lon]; world is 'outdoor' or a Zwift world (watopia, france, ...). An auto-detected segment within 150 m of a named one is replaced by it. Run `./ride.py rebuild-segments` after editing.",
+ "segments": [
+  {
+   "name": "Alpe du Zwift",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.685813,
+    166.924042
+   ],
+   "end": [
+    -11.68248,
+    166.890071
+   ]
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 the start to bend 21",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.685772,
+    166.92384
+   ],
+   "end": [
+    -11.688913,
+    166.915989
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 21 to bend 20",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.688913,
+    166.915989
+   ],
+   "end": [
+    -11.68459,
+    166.919451
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 20 to bend 19",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.68459,
+    166.919451
+   ],
+   "end": [
+    -11.685309,
+    166.91838
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 19 to bend 18",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.685309,
+    166.91838
+   ],
+   "end": [
+    -11.683585,
+    166.919565
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 18 to bend 17",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.683585,
+    166.919565
+   ],
+   "end": [
+    -11.685166,
+    166.917364
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 17 to bend 16",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.685166,
+    166.917364
+   ],
+   "end": [
+    -11.683498,
+    166.912134
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 16 to bend 15",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.683498,
+    166.912134
+   ],
+   "end": [
+    -11.685385,
+    166.914349
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 15 to bend 14",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.685385,
+    166.914349
+   ],
+   "end": [
+    -11.684261,
+    166.910894
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 14 to bend 13",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.684261,
+    166.910894
+   ],
+   "end": [
+    -11.682075,
+    166.910921
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 13 to bend 12",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.682075,
+    166.910921
+   ],
+   "end": [
+    -11.685002,
+    166.909608
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 12 to bend 11",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.685002,
+    166.909608
+   ],
+   "end": [
+    -11.681708,
+    166.909571
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 11 to bend 10",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.681708,
+    166.909571
+   ],
+   "end": [
+    -11.685934,
+    166.908539
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 10 to bend 9",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.685934,
+    166.908539
+   ],
+   "end": [
+    -11.68212,
+    166.908373
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 9 to bend 8",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.68212,
+    166.908373
+   ],
+   "end": [
+    -11.686337,
+    166.906971
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 8 to bend 7",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.686337,
+    166.906971
+   ],
+   "end": [
+    -11.683425,
+    166.902116
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 7 to bend 6",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.683425,
+    166.902116
+   ],
+   "end": [
+    -11.679583,
+    166.898282
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 6 to bend 5",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.679583,
+    166.898282
+   ],
+   "end": [
+    -11.683055,
+    166.898979
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 5 to bend 4",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.683055,
+    166.898979
+   ],
+   "end": [
+    -11.680147,
+    166.896823
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 4 to bend 3",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.680147,
+    166.896823
+   ],
+   "end": [
+    -11.686634,
+    166.894848
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 3 to bend 2",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.686634,
+    166.894848
+   ],
+   "end": [
+    -11.684071,
+    166.89322
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 2 to bend 1",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.684071,
+    166.89322
+   ],
+   "end": [
+    -11.688233,
+    166.892256
+   ],
+   "radius_m": 30
+  },
+  {
+   "name": "Alpe du Zwift \u00b7 bend 1 to the top",
+   "kind": "climb",
+   "world": "watopia",
+   "start": [
+    -11.688233,
+    166.892256
+   ],
+   "end": [
+    -11.682896,
+    166.890228
+   ],
+   "radius_m": 30
+  }
+ ],
+ "_alpe_bends": "Bend points were found automatically from your fastest Alpe ascent (the 21 sharpest turns, numbered 21 at the bottom to 1 at the top)."
 }
