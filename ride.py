@@ -378,6 +378,34 @@ def default_title(start_ts, indoor, world):
 PLACES = APP_DIR / "places.json"   # cached road/town names for segment endpoints
 
 
+_place_cache = {}
+
+
+def find_place(q, viewbox=""):
+    """Search OpenStreetMap (Nominatim) for a place, preferring ones inside `viewbox`
+    (lon1,lat1,lon2,lat2: where your rides are). Returns {"places": [{name, lat, lon}]}."""
+    import urllib.parse
+    import urllib.request
+    q = q.strip()
+    if not q:
+        return {"places": []}
+    if (q, viewbox) in _place_cache:
+        return _place_cache[(q, viewbox)]
+    out = []
+    for bounded in ([1, 0] if viewbox else [0]):
+        params = {"q": q, "format": "jsonv2", "limit": 10, "addressdetails": 0}
+        if viewbox:
+            params.update(viewbox=viewbox, bounded=bounded)
+        req = urllib.request.Request("https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(params),
+                                     headers={"User-Agent": "ridelog/1.0 (personal ride log)"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            out = [{"name": p["display_name"], "lat": float(p["lat"]), "lon": float(p["lon"])} for p in json.loads(r.read())]
+        if out:
+            break
+    _place_cache[(q, viewbox)] = {"places": out}
+    return _place_cache[(q, viewbox)]
+
+
 def place_lookup():
     """Road and town names from OpenStreetMap's Nominatim, cached so each point is looked up
     once (Nominatim allows one request per second)."""
@@ -868,6 +896,13 @@ def cmd_open(args, window=False):
             if self.path.startswith("/api/ping"):
                 state["seen"] = time.time()
                 return self.reply(200, {"ok": True})
+            if self.path.startswith("/api/place"):   # place name -> coordinates, for "segments near"
+                import urllib.parse
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                try:
+                    return self.reply(200, find_place(qs.get("q", [""])[0], qs.get("viewbox", [""])[0]))
+                except Exception as e:
+                    return self.reply(200, {"error": f"Couldn't look that place up ({e})."})
             return super().do_GET()
 
         def do_POST(self):
