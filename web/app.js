@@ -635,11 +635,16 @@ function rideCharts(recs, a) {
     readout.textContent = "Hover a chart to see that moment on every chart and on the map.";
   };
   all.forEach(c => {
-    c.canvas.addEventListener("mousemove", e => show(c.scales.x.getValueForPixel(e.offsetX)));
     c.canvas.addEventListener("touchmove", e => {
       const r = c.canvas.getBoundingClientRect();
       show(c.scales.x.getValueForPixel(e.touches[0].clientX - r.left)); e.preventDefault();
     }, { passive: false });
+  });
+  // Anywhere over the charts panel follows the mouse, gaps and labels between the charts too
+  // (all charts share the same x scale, so one chart maps the position to a time).
+  panel.addEventListener("mousemove", e => {
+    const c = all[0], x = e.clientX - c.canvas.getBoundingClientRect().left, ar = c.chartArea;
+    show(c.scales.x.getValueForPixel(Math.max(ar.left, Math.min(ar.right, x))));
   });
   panel.addEventListener("mouseleave", hide);
   // Hovering a segment row shades that stretch on every chart and draws it on the map.
