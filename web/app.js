@@ -592,6 +592,10 @@ function segmentPage(id) {
       <div class="stat"><b>${best ? fmt.dur(best.elapsed_s) : "–"}</b><span>Best time</span></div>
     </div>
     <div id="map" class="map"></div>
+    ${s.kind === "climb" && best ? `<h2>Elevation profile</h2>
+    <div class="panel"><div class="readout" id="p-readout">Hover the profile or the route on the map to see the gradient there.</div>
+      <div class="chart profile"><canvas id="c-prof"></canvas></div>
+      <div class="grade-key">${GRADE_BANDS.map(([g, c], i) => `<span><i style="background:${c}"></i>${!i ? "under " + g + "%" : g === Infinity ? GRADE_BANDS[i - 1][0] + "%+" : GRADE_BANDS[i - 1][0] + "–" + g + "%"}</span>`).join("")}</div></div>` : ""}
     <h2>Time on this segment</h2>
     <div class="panel"><div class="chart"><canvas id="c-seg"></canvas></div></div>
     <h2>All efforts</h2>
@@ -605,6 +609,7 @@ function segmentPage(id) {
       <code>"world": "${esc(s.world)}", "start": [${s.start_lat.toFixed(6)}, ${s.start_lon.toFixed(6)}], "end": [${s.end_lat.toFixed(6)}, ${s.end_lon.toFixed(6)}]</code>
       and run <code>./ride.py rebuild-segments</code>.</p>`;
   drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5 }], s.world);
+  if (s.kind === "climb" && best) climbProfile(s, best);
   const chron = [...efforts].reverse();
   lineChart(document.getElementById("c-seg"), [{ label: "Time", data: chron.map(e => ({ x: e.start_ts * 1000, y: e.elapsed_s })),
       borderColor: css("--accent"), backgroundColor: css("--accent"), showLine: false }],
@@ -612,6 +617,75 @@ function segmentPage(id) {
       y: { reverse: true, ticks: { callback: v => fmt.dur(v) } },
       tooltip: { callbacks: { title: it => ymd(it[0].parsed.x), label: it => fmt.dur(it.parsed.y) } } });
   document.getElementById("e-rows").onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/ride/" + tr.dataset.id; };
+}
+
+// Gradient colours for climb profiles: [upper bound %, colour].
+const GRADE_BANDS = [[3, "#8cc084"], [6, "#e6c34a"], [9, "#ec8f3a"], [12, "#d9472f"], [Infinity, "#8e1f2a"]];
+const gradeColor = g => (GRADE_BANDS.find(([b]) => g < b) || GRADE_BANDS[GRADE_BANDS.length - 1])[1];
+
+// Elevation profile of a climb (from its fastest effort), coloured by gradient. Hovering the
+// profile or the route on the map shows distance, elevation and the gradient at that spot.
+function climbProfile(s, best) {
+  const recs = q(`SELECT lat_e6, lon_e6, alt_dm, dist_m FROM records WHERE activity_id = ? AND t BETWEEN ? AND ?
+                  AND alt_dm IS NOT NULL AND dist_m IS NOT NULL ORDER BY t`, [best.activity_id, best.start_t, best.end_t]);
+  if (recs.length < 5) { document.getElementById("c-prof").closest(".panel").remove(); return; }
+  const d0 = recs[0].dist_m, D = recs.map(r => r.dist_m - d0), A = recs.map(r => r.alt_dm / 10);
+  const len = D[D.length - 1], w = Math.min(200, Math.max(60, len / 40));   // gradient window (m)
+  const G = D.map((d, i) => {
+    let j0 = i, j1 = i;
+    while (j0 > 0 && d - D[j0 - 1] <= w / 2) j0--;
+    while (j1 < D.length - 1 && D[j1 + 1] - d <= w / 2) j1++;
+    return D[j1] > D[j0] ? 100 * (A[j1] - A[j0]) / (D[j1] - D[j0]) : 0;
+  });
+  const step = Math.max(1, Math.ceil(recs.length / 600));
+  const idx = recs.map((_, i) => i).filter(i => i % step === 0 || i === recs.length - 1);
+  const dk = imperial ? 1 / 1609.344 : 1 / 1000, ak = imperial ? 3.28084 : 1;
+  // Colour by the average gradient of each stretch (about 1/50 of the climb), so it reads as bands, not noise.
+  const band = Math.max(100, len / 50), bandG = d => {
+    const a = Math.floor(d / band) * band, b = Math.min(len, a + band);
+    const at = x => { const j = D.findIndex(v => v >= x); return j < 0 ? A[A.length - 1] : A[j]; };
+    return b > a ? 100 * (at(b) - at(a)) / (b - a) : 0;
+  };
+  const pts = idx.map(i => ({ x: D[i] * dk, y: A[i] * ak, g: G[i], bg: bandG(D[i]), ll: [recs[i].lat_e6 / 1e6, recs[i].lon_e6 / 1e6] }));
+  let hover = null, dot = null;
+  const readout = document.getElementById("p-readout");
+  const cross = { id: "cross", afterDatasetsDraw(c) {
+    if (hover == null) return;
+    const x = c.scales.x.getPixelForValue(pts[hover].x), { top, bottom } = c.chartArea, ctx = c.ctx;
+    ctx.save(); ctx.strokeStyle = css("--text"); ctx.globalAlpha = 0.5; ctx.beginPath(); ctx.moveTo(x, top); ctx.lineTo(x, bottom); ctx.stroke();
+    ctx.globalAlpha = 1; ctx.fillStyle = gradeColor(pts[hover].g); ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x, c.scales.y.getPixelForValue(pts[hover].y), 5, 0, 7); ctx.fill(); ctx.stroke(); ctx.restore();
+  } };
+  const c = new Chart(document.getElementById("c-prof"), {
+    type: "line",
+    data: { datasets: [{ data: pts, fill: "start", pointRadius: 0, borderWidth: 2, tension: 0.2,
+      segment: { borderColor: x => gradeColor(pts[x.p1DataIndex].bg), backgroundColor: x => gradeColor(pts[x.p1DataIndex].bg) + "aa" } }] },
+    options: { animation: false, responsive: true, maintainAspectRatio: false, parsing: false,
+      plugins: { legend: { display: false }, tooltip: { enabled: false } }, events: [],
+      scales: { x: { type: "linear", min: 0, max: pts[pts.length - 1].x, ticks: { callback: v => v.toFixed(1) + " " + fmt.distU(), maxTicksLimit: 8 } },
+                y: { min: Math.floor(Math.min(...pts.map(p => p.y))), grace: "5%", ticks: { callback: v => Math.round(v).toLocaleString() + " " + fmt.elevU(), maxTicksLimit: 6 } } } },
+    plugins: [cross],
+  });
+  charts.push(c);
+  const show = i => {
+    hover = i;
+    if (i == null) { if (dot) { dot.remove(); dot = null; } c.draw(); return; }
+    const p = pts[i];
+    readout.innerHTML = `<b>${p.g.toFixed(1)}%</b> gradient · ${p.x.toFixed(2)} ${fmt.distU()} in · ${Math.round(p.y).toLocaleString()} ${fmt.elevU()}`;
+    if (!dot) dot = L.circleMarker(p.ll, { radius: 7, color: "#fff", weight: 2, fillColor: gradeColor(p.g), fillOpacity: 1 }).addTo(map);
+    dot.setLatLng(p.ll).setStyle({ fillColor: gradeColor(p.g) });
+    c.draw();
+  };
+  const nearestX = x => { let b = 0; pts.forEach((p, i) => { if (Math.abs(p.x - x) < Math.abs(pts[b].x - x)) b = i; }); return b; };
+  c.canvas.addEventListener("mousemove", e => show(nearestX(c.scales.x.getValueForPixel(e.offsetX))));
+  c.canvas.addEventListener("mouseleave", () => show(null));
+  map.on("mousemove", e => {
+    const at = map.latLngToContainerPoint(e.latlng);
+    let b = -1, bd = 30;   // within 30 px of the route
+    pts.forEach((p, i) => { const d = at.distanceTo(map.latLngToContainerPoint(p.ll)); if (d < bd) { bd = d; b = i; } });
+    show(b < 0 ? null : b);
+  });
+  map.on("mouseout", () => show(null));
 }
 
 load().catch(e => { app.innerHTML = `<p class="loading">${esc(e.message)}</p>`; console.error(e); });

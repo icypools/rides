@@ -93,7 +93,8 @@ Computed at import (and by `rebuild-segments`):
 * A climb or sprint becomes a segment once it shows up on two or more rides
   (starts and ends within 80 m). Zwift worlds are handled the same way in their virtual coordinates.
 * **Named segments** live in `segments.json` (name, world, start and end coordinates).
-  Each segment page in the app shows the snippet to name it.
+  Each segment page in the app shows the snippet to name it. Climb pages show an elevation
+  profile coloured by gradient; hover it or the route on the map for the gradient at that spot.
   It includes Zwift's own KOM climbs (start, end and length taken from the MIT-licensed
   [zwift-data](https://github.com/andipaetzold/zwift-data) package) and the Alpe du Zwift bends.
 * **Climb Portal climbs** come from ride titles ("Climb Portal: Mt Fuji at 100% Elevation"):
