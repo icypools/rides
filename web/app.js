@@ -183,11 +183,12 @@ function route() {
   clear();
   const h = location.hash.replace(/^#\/?/, "").split("/");
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on",
-    a.dataset.nav === (h[0] === "ride" || h[0] === "" ? "rides" : h[0] === "segment" ? "segments" : h[0])));
+    a.dataset.nav === (h[0] === "ride" || h[0] === "" || h[0] === "rides" ? "rides" : h[0] === "segment" ? "segments" : h[0])));
   if (h[0] === "ride") return ridePage(+h[1]);
   if (h[0] === "trends") return trendsPage();
   if (h[0] === "segments") return segmentsPage();
   if (h[0] === "segment") return segmentPage(+h[1]);
+  if (h[0] === "rides" && h[1] && h[2]) return ridesPage(+h[1], +h[2]);
   ridesPage();
 }
 
@@ -200,7 +201,7 @@ function lineChart(el, datasets, opts = {}) {
     data: { labels: opts.labels, datasets },
     options: {
       animation: false, responsive: true, maintainAspectRatio: false, parsing: opts.parsing ?? true,
-      interaction: { mode: "index", intersect: false }, onHover: opts.onHover,
+      interaction: { mode: "index", intersect: false }, onHover: opts.onHover, onClick: opts.onClick,
       plugins: { legend: { display: datasets.length > 1, labels: { boxWidth: 12 } }, tooltip: opts.tooltip || {},
                  decimation: { enabled: !!opts.decimate, algorithm: "lttb", samples: 800 } },
       elements: { point: { radius: opts.points ? 3 : 0 }, line: { borderWidth: 1.5 } },
@@ -215,12 +216,20 @@ function lineChart(el, datasets, opts = {}) {
 }
 
 // ------------------------------------------------------------ rides list
-function ridesPage() {
+// "Week of Mar 3, 2025" or "March 2025" for a period from Trends (seconds; months start on the 1st).
+function periodLabel(from, to) {
+  const a = new Date(from * 1000);
+  return to - from > 8 * 86400 ? a.toLocaleDateString(undefined, { month: "long", year: "numeric" })
+    : "Week of " + a.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+function ridesPage(from, to) {
+  const period = from && to ? [from, to] : null;   // a week or month picked on Trends
   const years = q("SELECT DISTINCT strftime('%Y', start_ts, 'unixepoch', 'localtime') y FROM activities ORDER BY y DESC").map(r => r.y);
   app.innerHTML = `
     <div class="toolbar">
       <select id="f-year"><option value="">All years</option>${years.map(y => `<option>${y}</option>`).join("")}</select>
       <input id="f-text" placeholder="Search titles" size="22">
+      ${period ? `<span class="chip">${esc(periodLabel(...period))} <a href="#/rides" title="Show all rides">×</a></span>` : ""}
       <span class="count" id="count"></span>
     </div>
     <div class="scroll"><table><thead><tr>
@@ -229,13 +238,15 @@ function ridesPage() {
     </tr></thead><tbody id="rows"></tbody></table></div>`;
   const f = JSON.parse(sessionStorage.getItem("rideFilter") || "{}");
   ["year", "text"].forEach(k => { if (f[k]) document.getElementById("f-" + k).value = f[k]; });
+  if (period) document.getElementById("f-year").hidden = true;
   const render = () => {
     const year = document.getElementById("f-year").value,
       text = document.getElementById("f-text").value.trim();
-    sessionStorage.setItem("rideFilter", JSON.stringify({ year, text }));
+    if (!period) sessionStorage.setItem("rideFilter", JSON.stringify({ year, text }));
     const where = [], p = [];
     where.push(catSql());
-    if (year) { where.push("strftime('%Y', start_ts, 'unixepoch', 'localtime') = ?"); p.push(year); }
+    if (period) { where.push("start_ts >= ? AND start_ts < ?"); p.push(...period); }
+    else if (year) { where.push("strftime('%Y', start_ts, 'unixepoch', 'localtime') = ?"); p.push(year); }
     if (text) { where.push("title LIKE ?"); p.push(`%${text}%`); }
     const rows = q(`SELECT id, start_ts, title, category, distance_m, moving_s, ascent_m, avg_speed, avg_power, np, avg_hr
       FROM activities ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY start_ts DESC`, p);
@@ -518,7 +529,8 @@ function trendsPage() {
       <option value="0">All time</option></select>
       <select id="period"><option value="week">By week</option><option value="month">By month</option></select>
       <select id="metric"><option value="hours">Hours</option><option value="dist">Distance</option></select></div>
-    <div class="panel"><div class="chart tall"><canvas id="c-weekly"></canvas></div></div>
+    <div class="panel"><div class="chart tall clickable"><canvas id="c-weekly"></canvas></div>
+      <div class="legend-note">Click a bar to see its rides.</div></div>
     <h2>FTP estimate</h2>
     <div class="panel"><div class="chart"><canvas id="c-ftp"></canvas></div>
       <div class="legend-note">95% of your best 20-minute power in the 90 days before each point. Only rides with power count.</div></div>
@@ -555,7 +567,14 @@ function trendsPage() {
     ], { type: "bar", labels: keys.map(k => monthly ? new Date(k).toLocaleDateString(undefined, { month: "short", year: "numeric" }) : "Week of " + ymd(k)),
          zero: true, yTitle: (metric === "hours" ? "hours" : fmt.distU()) + (monthly ? " per month" : " per week"),
          tooltip: { filter: it => it.parsed.y > 0, callbacks: { footer: its => "Total: " + its.reduce((t, i) => t + i.parsed.y, 0).toLocaleString(undefined, { maximumFractionDigits: 1 }) } },
-         x: { stacked: true, ticks: { maxTicksLimit: 14 } }, y: { stacked: true } });
+         x: { stacked: true, ticks: { maxTicksLimit: 14 } }, y: { stacked: true },
+         // Click a bar: the rides in that week or month.
+         onClick: (e, els, chart) => {
+           const i = els.length ? els[0].index : chart.scales.x.getValueForPixel(e.x);
+           if (i == null || i < 0 || i >= keys.length) return;
+           const end = monthly ? new Date(new Date(keys[i]).setMonth(new Date(keys[i]).getMonth() + 1)).getTime() : new Date(new Date(keys[i]).setDate(new Date(keys[i]).getDate() + 7)).getTime();
+           location.hash = `#/rides/${Math.round(keys[i] / 1000)}/${Math.round(end / 1000)}`;
+         } });
   };
   document.getElementById("period").value = localStorage.getItem("trendPeriod") || "week";
   document.getElementById("period").oninput = drawWeekly;
