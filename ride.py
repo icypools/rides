@@ -3,6 +3,7 @@
 
 Commands:
   ride.py open                          sync from Garmin, open the app in your browser; stops when you close it
+  ride.py serve                         the server behind the Rides window app (stops with it)
   ride.py sync [--since YYYY-MM-DD]     download new rides from Garmin's Personal API, then import
   ride.py import [FOLDER_OR_FILE ...]   add .fit files (skips files already imported, by SHA-256)
   ride.py import-peloton CSV            add classes from Peloton's workouts CSV export
@@ -711,8 +712,9 @@ def cmd_peloton(args):
     import_peloton(args.csv)
 
 
-def cmd_open(args):
-    """Serve the app on localhost, open it, and quit a little after the last tab closes."""
+def cmd_open(args, window=False):
+    """Serve the app on localhost. In a browser (`open`): open a tab, and quit a little after
+    the last tab closes. For the Rides window (`serve`): run until the window app stops us."""
     import functools
     import http.server
     import subprocess
@@ -721,9 +723,10 @@ def cmd_open(args):
     import urllib.request
 
     url = f"http://localhost:{PORT}/"
-    try:  # already open in another window: just show it
+    try:  # already running: just show it
         urllib.request.urlopen(url + "api/ping", timeout=2)
-        subprocess.run(["open", url])
+        if not window:
+            subprocess.run(["open", url])
         return
     except Exception:
         pass
@@ -777,16 +780,28 @@ def cmd_open(args):
     server = http.server.ThreadingHTTPServer(
         ("127.0.0.1", PORT), functools.partial(Handler, directory=str(ROOT / "web")))
 
+    parent = os.getppid()
+
     def watchdog():
-        while time.time() - state["seen"] < timeout or sync_lock.locked():
+        while True:
             time.sleep(5)
+            if window:
+                if os.getppid() != parent:  # the Rides window app went away
+                    break
+            elif time.time() - state["seen"] > timeout and not sync_lock.locked():
+                break
         print("app closed; stopping")
         server.shutdown()
 
     threading.Thread(target=watchdog, daemon=True).start()
     print(f"ridelog at {url}")
-    subprocess.run(["open", url])
+    if not window:
+        subprocess.run(["open", url])
     server.serve_forever()
+
+
+def cmd_serve(args):
+    cmd_open(args, window=True)
 
 
 def main():
@@ -794,6 +809,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("open", help="sync, then open the app (stops when you close it)")
     p.set_defaults(fn=cmd_open)
+    p = sub.add_parser("serve", help="run the app server for the Rides window")
+    p.set_defaults(fn=cmd_serve)
     p = sub.add_parser("import", help="add .fit files")
     p.add_argument("paths", nargs="*")
     p.set_defaults(fn=cmd_import)

@@ -18,9 +18,10 @@ Garmin emails about a week before expiry, then save the new key the same way.
 
 ## Everyday use
 
-Click **Rides** (in ~/Applications, or drag it to the Dock). It opens your rides in the
-browser right away, checks Garmin for new ones in the background, and adds them. Nothing
-keeps running: the app stops a couple of minutes after you close the tab.
+Click **Rides** (in ~/Applications; keep it in the Dock). It is its own Mac app with its own
+window: it opens your rides right away, checks Garmin for new ones in the background, and
+adds them. Closing the window (or Cmd-Q) stops everything; nothing runs in between.
+`make-app.sh` builds it from `mac/Rides.swift` (needs Xcode's command line tools).
 Log: `~/Library/Logs/Rides.log`.
 
 Zwift rides reach Garmin Connect through the Zwift→Garmin link, so they come in too.
@@ -58,7 +59,8 @@ in the ride list and trends.
 
 | Command | What it does |
 |---|---|
-| `ride.py open` | What the Rides app runs: serve the app on localhost, sync on open, stop after the tab closes |
+| `ride.py serve` | What the Rides app runs: the local server plus sync, stopping with the app |
+| `ride.py open` | The same in a browser tab instead, stopping a few minutes after the tab closes |
 | `ride.py sync [--since YYYY-MM-DD]` | Download new activities from Garmin, keep the ones that are new rides in `~/Documents/Rides` |
 | `ride.py import [folder or .fit ...]` | Import .fit files (default: `~/Documents/Rides`); files already imported (same SHA-256) are skipped, new rides are copied into `~/Documents/Rides` |
 | `ride.py rebuild-segments` | Recompute segments and efforts from the database only |
