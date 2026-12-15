@@ -331,6 +331,13 @@ function worldRoads(world) {
   return (roadCache[world] = lines);
 }
 
+// The dot that follows the mouse: a plain HTML element that the browser just moves, rather than
+// a canvas shape that redraws the map's drawing layer on every mouse move.
+function hoverDot(ll, color) {
+  return L.marker(ll, { pane: "hover", interactive: false, keyboard: false,
+    icon: L.divIcon({ className: "hover-dot", html: `<span style="background:${color}"></span>`, iconSize: [16, 16], iconAnchor: [8, 8] }) });
+}
+
 function drawMap(el, lines, world) {
   const indoor = world && world !== "outdoor";
   map = L.map(el, { zoomSnap: 0.25, scrollWheelZoom: false, preferCanvas: true });
@@ -458,7 +465,7 @@ function ridePage(id) {
     while (lo < hi) { const mid = (lo + hi) >> 1; if (gpsRecs[mid].t < t) lo = mid + 1; else hi = mid; }
     if (lo > 0 && t - gpsRecs[lo - 1].t < gpsRecs[lo].t - t) lo--;
     const ll = [gpsRecs[lo].lat_e6 / 1e6, gpsRecs[lo].lon_e6 / 1e6];
-    if (!dot) dot = L.circleMarker(ll, { pane: "hover", radius: 7, color: "#fff", weight: 2, fillColor: css("--power"), fillOpacity: 1 }).addTo(map);
+    if (!dot) dot = hoverDot(ll, css("--power")).addTo(map);
     else dot.setLatLng(ll);
   };
   const hideDot = () => { if (dot) { dot.remove(); dot = null; } };
@@ -583,11 +590,17 @@ function rideCharts(recs, a) {
     hoverHooks.show(hoverT);
   };
   const hide = () => {
-    hoverT = null; all.forEach(c => c.draw()); hoverHooks.hide();
+    pending = null; hoverT = null; all.forEach(c => c.draw()); hoverHooks.hide();
     readout.textContent = "Hover a chart to see that moment on every chart and on the map.";
   };
+  // Mouse moves come faster than the screen redraws: draw once per frame, for the latest position.
+  let pending = null;
+  const showSoon = t => {
+    if (pending === null) requestAnimationFrame(() => { const t = pending; pending = null; if (t !== null) show(t); });
+    pending = t;
+  };
   all.forEach(c => {
-    c.canvas.addEventListener("mousemove", e => show(c.scales.x.getValueForPixel(e.offsetX)));
+    c.canvas.addEventListener("mousemove", e => showSoon(c.scales.x.getValueForPixel(e.offsetX)));
     c.canvas.addEventListener("touchmove", e => {
       const r = c.canvas.getBoundingClientRect();
       show(c.scales.x.getValueForPixel(e.touches[0].clientX - r.left)); e.preventDefault();
@@ -986,7 +999,7 @@ function climbProfile(s, best) {
     if (i == null) { if (dot) { dot.remove(); dot = null; } c.draw(); return; }
     const p = pts[i];
     readout.innerHTML = `<b>${p.g.toFixed(1)}%</b> gradient · ${p.x.toFixed(2)} ${fmt.distU()} in · ${Math.round(p.y).toLocaleString()} ${fmt.elevU()}`;
-    if (!dot) dot = L.circleMarker(p.ll, { pane: "hover", radius: 7, color: "#fff", weight: 2.5, fillColor: css("--text"), fillOpacity: 1, interactive: false }).addTo(map);
+    if (!dot) dot = hoverDot(p.ll, css("--text")).addTo(map);
     dot.setLatLng(p.ll);
     c.draw();
   };
