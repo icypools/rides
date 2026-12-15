@@ -381,6 +381,17 @@ PLACES = APP_DIR / "places.json"   # cached road/town names for segment endpoint
 _place_cache = {}
 
 
+def place_entry(p):
+    a = p.get("address", {})
+    kind = p.get("addresstype") or p.get("type") or ""
+    name = p.get("name") or p["display_name"].split(",")[0]
+    town = a.get("city") or a.get("town") or a.get("village") or a.get("hamlet")
+    where = [x for x in (town if town and town != name else None, a.get("county") if kind in ("road", "hamlet") else None,
+                         a.get("state"), a.get("country") if a.get("country_code") != "us" else None) if x]
+    return {"label": ", ".join([name] + where), "type": kind, "name": p["display_name"],
+            "lat": float(p["lat"]), "lon": float(p["lon"])}
+
+
 def find_place(q, viewbox=""):
     """Search OpenStreetMap (Nominatim) for a place, preferring ones inside `viewbox`
     (lon1,lat1,lon2,lat2: where your rides are). Returns {"places": [{name, lat, lon}]}."""
@@ -393,15 +404,22 @@ def find_place(q, viewbox=""):
         return _place_cache[(q, viewbox)]
     out = []
     for bounded in ([1, 0] if viewbox else [0]):
-        params = {"q": q, "format": "jsonv2", "limit": 10, "addressdetails": 0}
+        params = {"q": q, "format": "jsonv2", "limit": 10, "addressdetails": 1}
         if viewbox:
             params.update(viewbox=viewbox, bounded=bounded)
         req = urllib.request.Request("https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(params),
                                      headers={"User-Agent": "ridelog/1.0 (personal ride log)"})
         with urllib.request.urlopen(req, timeout=20) as r:
-            out = [{"name": p["display_name"], "lat": float(p["lat"]), "lon": float(p["lon"])} for p in json.loads(r.read())]
-        if out:
-            break
+            out += [place_entry(p) for p in json.loads(r.read())]
+        # Towns and cities first, then other areas, then roads and single places.
+        rank = {"city": 0, "town": 0, "village": 0, "hamlet": 1, "municipality": 0, "suburb": 1, "neighbourhood": 2,
+                "county": 3, "state": 4}
+        out.sort(key=lambda p: rank.get(p["type"], 5))
+        seen, uniq = set(), []
+        for p in out:          # the town and its boundary often both come back
+            if p["label"] not in seen:
+                seen.add(p["label"]); uniq.append(p)
+        out = uniq
     _place_cache[(q, viewbox)] = {"places": out}
     return _place_cache[(q, viewbox)]
 

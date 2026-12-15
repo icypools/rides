@@ -86,3 +86,8 @@ thead th[data-dir="desc"]::after { content: " ▼"; font-size: 0.75em; }
 .chip { display: inline-flex; gap: 6px; align-items: center; background: var(--line); border-radius: 999px; padding: 3px 10px; font-size: 13px; font-weight: 600; }
 .chip a { color: var(--muted); text-decoration: none; font-size: 15px; }
 .chart.clickable canvas { cursor: pointer; }
+.near-wrap { position: relative; display: inline-block; }
+.dropdown { position: absolute; z-index: 1000; top: 100%; left: 0; margin-top: 4px; min-width: 340px; background: var(--panel, #fff);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 6px 20px rgba(0,0,0,.15); padding: 4px; }
+.dropdown .opt { display: flex; justify-content: space-between; gap: 16px; padding: 6px 10px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.dropdown .opt:hover { background: var(--line); }
