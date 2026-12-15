@@ -332,6 +332,8 @@ function worldRoads(world) {
 function drawMap(el, lines, world) {
   const indoor = world && world !== "outdoor";
   map = L.map(el, { zoomSnap: 0.25, scrollWheelZoom: false, preferCanvas: true });
+  const hp = map.createPane("hover");   // the hover dot, above start/finish/arrow markers
+  hp.style.zIndex = 650; hp.style.pointerEvents = "none";
   if (indoor) {
     el.style.background = "#cfd8c9";
     L.polyline(worldRoads(world), { color: "#fff", weight: 5, opacity: 1, interactive: false }).addTo(map);
@@ -445,7 +447,7 @@ function ridePage(id) {
     while (lo < hi) { const mid = (lo + hi) >> 1; if (gpsRecs[mid].t < t) lo = mid + 1; else hi = mid; }
     if (lo > 0 && t - gpsRecs[lo - 1].t < gpsRecs[lo].t - t) lo--;
     const ll = [gpsRecs[lo].lat_e6 / 1e6, gpsRecs[lo].lon_e6 / 1e6];
-    if (!dot) dot = L.circleMarker(ll, { radius: 7, color: "#fff", weight: 2, fillColor: css("--power"), fillOpacity: 1 }).addTo(map);
+    if (!dot) dot = L.circleMarker(ll, { pane: "hover", radius: 7, color: "#fff", weight: 2, fillColor: css("--power"), fillOpacity: 1 }).addTo(map);
     else dot.setLatLng(ll);
   };
   const hideDot = () => { if (dot) { dot.remove(); dot = null; } };
@@ -936,7 +938,7 @@ function climbProfile(s, best) {
     if (i == null) { if (dot) { dot.remove(); dot = null; } c.draw(); return; }
     const p = pts[i];
     readout.innerHTML = `<b>${p.g.toFixed(1)}%</b> gradient · ${p.x.toFixed(2)} ${fmt.distU()} in · ${Math.round(p.y).toLocaleString()} ${fmt.elevU()}`;
-    if (!dot) dot = L.circleMarker(p.ll, { radius: 7, color: "#fff", weight: 2.5, fillColor: css("--text"), fillOpacity: 1, interactive: false }).addTo(map);
+    if (!dot) dot = L.circleMarker(p.ll, { pane: "hover", radius: 7, color: "#fff", weight: 2.5, fillColor: css("--text"), fillOpacity: 1, interactive: false }).addTo(map);
     dot.setLatLng(p.ll);
     c.draw();
   };
