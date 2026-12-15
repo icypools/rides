@@ -31,7 +31,7 @@ tbody tr { cursor: pointer; }
 tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 td.title { white-space: normal; min-width: 200px; }
 .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; color: #fff; font-weight: 600; }
-.badge.zwift { background: var(--zwift); } .badge.garmin, .badge.outdoor { background: var(--garmin); } .badge.peloton { background: var(--peloton); } .badge.indoor { background: var(--indoor); } .badge.other { background: #868e96; }
+.badge.zwift { background: var(--zwift); } .badge.garmin, .badge.outdoor { background: var(--garmin); } .badge.peloton { background: var(--peloton); } .badge.indoor { background: var(--indoor); }
 .badge.pr { background: #f59f00; } .badge.climb { background: #5c940d; } .badge.sprint { background: #c2255c; } .badge.custom { background: #495057; }
 .stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 10px; margin: 16px 0; }
 .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }

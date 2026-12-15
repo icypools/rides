@@ -98,8 +98,7 @@ def load_tracks(con):
     worlds = dict(con.execute("SELECT id, world FROM activities"))
     rows = con.execute(
         "SELECT activity_id, t, lat_e6/1e6, lon_e6/1e6, alt_dm/10.0, power, hr, cadence FROM records "
-        "WHERE lat_e6 IS NOT NULL AND activity_id NOT IN (SELECT id FROM activities WHERE category = 'other') "
-        "ORDER BY activity_id, t")
+        "WHERE lat_e6 IS NOT NULL ORDER BY activity_id, t")
     tracks, cur, buf = [], None, None
     for r in rows:
         if r[0] != cur:

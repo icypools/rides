@@ -35,18 +35,21 @@ const fmt = {
   dateTime: ts => new Date(ts * 1000).toLocaleString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }),
   durLabel: d => d < 60 ? d + "s" : d < 3600 ? d / 60 + "m" : d / 3600 + "h",
 };
-const CATS = { outdoor: "Outdoor", zwift: "Zwift", peloton: "Peloton", indoor: "Other indoor", other: "Someone else's" };
-const kindBadge = cat => `<span class="badge ${cat}">${CATS[cat] || cat}</span>`;
-// Which kinds of ride to include everywhere in the app (header checkboxes), saved between visits.
-let shown = new Set(JSON.parse(localStorage.getItem("shownCats") || '["outdoor","zwift","peloton","indoor"]'));
-const catSql = (alias = "") => `${alias}category IN (${[...shown].map(c => `'${c.replace(/'/g, "")}'`).join(",") || "''"})`;
+// Ride kinds come from the data (activities.category); the label is the category name itself.
+const catLabel = c => String(c || "other").replace(/[-_]/g, " ").replace(/^./, ch => ch.toUpperCase());
+const kindBadge = cat => `<span class="badge ${esc(cat)}">${esc(catLabel(cat))}</span>`;
+// Which kinds of ride to hide everywhere in the app (header checkboxes), saved between visits.
+// Any kind not unticked is shown, so a new kind of ride shows up without changing the code.
+let hidden = new Set(JSON.parse(localStorage.getItem("hiddenCats") || "[]"));
+const catSql = (alias = "") => hidden.size
+  ? `coalesce(${alias}category, '') NOT IN (${[...hidden].map(c => `'${c.replace(/'/g, "")}'`).join(",")})` : "1";
 function catBoxes() {
   const present = q("SELECT category c, count(*) n FROM activities GROUP BY 1 ORDER BY n DESC");
   const el = document.getElementById("cats");
-  el.innerHTML = present.map(r => `<label><input type="checkbox" value="${r.c}" ${shown.has(r.c) ? "checked" : ""}> ${CATS[r.c] || r.c}</label>`).join("");
+  el.innerHTML = present.map(r => `<label><input type="checkbox" value="${esc(r.c)}" ${hidden.has(r.c) ? "" : "checked"}> ${esc(catLabel(r.c))}</label>`).join("");
   el.onchange = () => {
-    shown = new Set([...el.querySelectorAll("input:checked")].map(i => i.value));
-    localStorage.setItem("shownCats", JSON.stringify([...shown]));
+    hidden = new Set([...el.querySelectorAll("input:not(:checked)")].map(i => i.value));
+    localStorage.setItem("hiddenCats", JSON.stringify([...hidden]));
     route();
   };
 }
@@ -546,7 +549,7 @@ function trendsPage() {
     }
     const round = v => Math.round(v * 10) / 10;
     lineChart(document.getElementById("c-weekly"), [
-      ...cats.map(c => ({ label: CATS[c] || c, data: out[c].map(round), backgroundColor: css("--" + c), stack: "s" })),
+      ...cats.map(c => ({ label: catLabel(c), data: out[c].map(round), backgroundColor: css("--" + c) || css("--muted"), stack: "s" })),
     ], { type: "bar", labels: keys.map(k => monthly ? new Date(k).toLocaleDateString(undefined, { month: "short", year: "numeric" }) : "Week of " + ymd(k)),
          zero: true, yTitle: (metric === "hours" ? "hours" : fmt.distU()) + (monthly ? " per month" : " per week"),
          tooltip: { filter: it => it.parsed.y > 0, callbacks: { footer: its => "Total: " + its.reduce((t, i) => t + i.parsed.y, 0).toLocaleString(undefined, { maximumFractionDigits: 1 }) } },
