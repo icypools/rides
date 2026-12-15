@@ -90,18 +90,31 @@ async function syncWithGarmin() {
   try { if (!(await fetch("api/ping")).ok) return; } catch { return; }  // plain static hosting: nothing to do
   setInterval(() => fetch("api/ping").catch(() => {}), 20000);
   window.addEventListener("pagehide", () => navigator.sendBeacon("api/bye"));
+  checkGarmin();
+}
+
+// Cmd-R in the Rides app calls this: fetch new rides from Garmin and redraw the page you're on,
+// keeping your place.
+let checking = false;
+async function checkGarmin() {
+  if (checking) return;
+  checking = true;
   say("Checking Garmin for new rides…");
   try {
     const r = await (await fetch("api/sync", { method: "POST" })).json();
     keyNotice(r);
     if (r.error) return say(r.error, "error");
     if (!r.added) { say("Up to date with Garmin."); return setTimeout(() => say(""), 4000); }
+    const y = window.scrollY;
     db = await fetchDb();
     route();
+    requestAnimationFrame(() => window.scrollTo(0, y));
     say(`Added ${r.added} new ride${r.added > 1 ? "s" : ""} from Garmin.`, "ok");
     setTimeout(() => say(""), 8000);
   } catch (e) {
     say("Could not reach the Rides app to sync: " + e.message, "error");
+  } finally {
+    checking = false;
   }
 }
 
@@ -127,13 +140,8 @@ function keyNotice(r) {
     el.hidden = true;
     say("New Garmin key saved. It's good until " + new Date(res.key_expires + "T12:00").toLocaleDateString() + ".", "ok");
     setTimeout(() => say(""), 8000);
-    syncWithGarminAgain();
+    checkGarmin();
   };
-}
-async function syncWithGarminAgain() {
-  const r = await (await fetch("api/sync", { method: "POST" })).json();
-  keyNotice(r);
-  if (r.added) { db = await fetchDb(); route(); say(`Added ${r.added} new ride${r.added > 1 ? "s" : ""} from Garmin.`, "ok"); }
 }
 
 // Back navigation: the pages you came through (to enable the Back button) and where you had scrolled.

@@ -72,7 +72,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         let main = NSMenu()
         let appItem = NSMenuItem(); main.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Reload", action: #selector(reload), keyEquivalent: "r")
+        appMenu.addItem(withTitle: "Check Garmin for New Rides", action: #selector(checkForRides), keyEquivalent: "r").target = self
+        let full = appMenu.addItem(withTitle: "Reload Page", action: #selector(reloadPage), keyEquivalent: "r"); full.target = self
+        full.keyEquivalentModifierMask = [.command, .shift]
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Rides", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
@@ -102,7 +104,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUI
         NSApp.mainMenu = main
     }
 
-    @objc func reload() { web.reload() }
+    // Cmd-R: ask the page to fetch new rides from Garmin and redraw in place (a full reload if the
+    // page isn't loaded yet). Cmd-Shift-R reloads the page itself.
+    @objc func checkForRides() {
+        web.evaluateJavaScript("typeof checkGarmin === 'function' ? (checkGarmin(), true) : false") { r, e in
+            if (r as? Bool) != true { self.web.reload() }
+        }
+    }
+    @objc func reloadPage() { web.reload() }
     @objc func goBack() { if web.canGoBack { web.goBack() } }
     @objc func goForward() { if web.canGoForward { web.goForward() } }
 

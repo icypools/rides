@@ -29,7 +29,7 @@ Click **Rides** (in ~/Applications; keep it in the Dock). It is its own Mac app 
 window: it opens your rides right away, checks Garmin for new ones in the background, and
 adds them. Closing the window (or Cmd-Q) stops everything; nothing runs in between.
 Back button in the top bar, Cmd-[ / Cmd-] or a two-finger swipe go back and forward (back restores where you
-had scrolled). Cmd+ / Cmd- / Cmd-0 zoom (remembered between launches). Cmd-S saves a PNG of the whole
+had scrolled). Cmd-R checks Garmin for new rides without restarting (Cmd-Shift-R reloads the page). Cmd+ / Cmd- / Cmd-0 zoom (remembered between launches). Cmd-S saves a PNG of the whole
 page, top to bottom, to the Desktop.
 `make-app.sh` builds it from `mac/Rides.swift` (needs Xcode's command line tools).
 Log: `~/Library/Logs/Rides.log`.
