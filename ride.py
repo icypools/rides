@@ -373,6 +373,61 @@ def default_title(start_ts, indoor, world):
 
 # ---------------------------------------------------------------- import
 
+PLACES = APP_DIR / "places.json"   # cached road/town names for segment endpoints
+
+
+def place_lookup():
+    """Road and town names from OpenStreetMap's Nominatim, cached so each point is looked up
+    once (Nominatim allows one request per second)."""
+    import time
+    import urllib.request
+    cache = json.loads(PLACES.read_text()) if PLACES.exists() else {}
+    state = {"last": 0.0, "dirty": False, "failed": False}
+
+    def lookup(lat, lon):
+        key = f"{lat:.4f},{lon:.4f}"
+        if key in cache:
+            return cache[key]
+        if state["failed"]:
+            return None
+        wait = 1.1 - (time.time() - state["last"])
+        if wait > 0:
+            time.sleep(wait)
+        state["last"] = time.time()
+        url = (f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17"
+               f"&lat={lat:.5f}&lon={lon:.5f}")
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "ridelog/1.0 (personal ride log)"})
+            with urllib.request.urlopen(req, timeout=20) as r:
+                addr = json.loads(r.read()).get("address", {})
+        except Exception as e:
+            print(f"place names unavailable ({e}); using plain names")
+            state["failed"] = True
+            return None
+        cache[key] = {"road": addr.get("road"),
+                      "town": addr.get("town") or addr.get("village") or addr.get("city")
+                      or addr.get("hamlet") or addr.get("suburb")}
+        state["dirty"] = True
+        if len(cache) % 20 == 0:
+            PLACES.write_text(json.dumps(cache))
+        return cache[key]
+
+    def save():
+        if state["dirty"]:
+            APP_DIR.mkdir(parents=True, exist_ok=True)
+            PLACES.write_text(json.dumps(cache))
+    lookup.save = save
+    return lookup
+
+
+def rebuild_segments(con):
+    lookup = place_lookup()
+    try:
+        segments.rebuild(con, lookup)
+    finally:
+        lookup.save()
+
+
 BACKUP_PATH = FIT_DIR / "rides-backup.sqlite"   # in ~/Documents, so iCloud keeps a copy
 
 
@@ -595,7 +650,7 @@ def import_paths(paths):
     con.commit()
     print("summary:", ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no .fit files found")
     if counts.get("imported"):
-        segments.rebuild(con)
+        rebuild_segments(con)
     con.close()
     if counts.get("imported"):
         backup()
@@ -646,7 +701,7 @@ def cmd_sync(args):
 
 def cmd_rebuild(args):
     con = connect()
-    segments.rebuild(con)
+    rebuild_segments(con)
     con.execute("VACUUM")
     con.close()
     backup()

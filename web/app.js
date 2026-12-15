@@ -14,7 +14,7 @@ unitsBtn.onclick = () => { imperial = !imperial; localStorage.setItem("units", i
 setUnitsLabel();
 
 const fmt = {
-  dist: m => m == null ? "–" : imperial ? (m / 1609.344).toFixed(1) : (m / 1000).toFixed(1),
+  dist: m => m == null ? "–" : (imperial ? m / 1609.344 : m / 1000).toLocaleString(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
   distU: () => imperial ? "mi" : "km",
   elev: m => m == null ? "–" : Math.round(imperial ? m * 3.28084 : m).toLocaleString(),
   elevU: () => imperial ? "ft" : "m",
@@ -179,12 +179,12 @@ function ridesPage() {
       FROM activities ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY start_ts DESC`, p);
     const tot = rows.reduce((a, r) => (a.d += r.distance_m || 0, a.t += r.moving_s || 0, a), { d: 0, t: 0 });
     document.getElementById("count").textContent =
-      `${rows.length} rides · ${fmt.dist(tot.d)} ${fmt.distU()} · ${Math.round(tot.t / 3600)} h`;
+      `${rows.length.toLocaleString()} rides · ${fmt.dist(tot.d)} ${fmt.distU()} · ${Math.round(tot.t / 3600).toLocaleString()} h`;
     document.getElementById("rows").innerHTML = rows.map(r => `<tr data-id="${r.id}">
       <td>${fmt.date(r.start_ts)}</td><td class="title">${esc(r.title)}</td>
       <td>${kindBadge(r.category)}</td>
       <td class="num">${fmt.dist(r.distance_m)} ${fmt.distU()}</td><td class="num">${fmt.dur(r.moving_s)}</td>
-      <td class="num">${fmt.elev(r.ascent_m)} ${fmt.elevU()}</td><td class="num">${fmt.speed(r.avg_speed)}</td>
+      <td class="num">${fmt.elev(r.ascent_m)} ${fmt.elevU()}</td><td class="num">${fmt.speed(r.avg_speed)} ${fmt.speedU()}</td>
       <td class="num">${fmt.int(r.avg_power)}</td><td class="num">${fmt.int(r.np)}</td><td class="num">${fmt.int(r.avg_hr)}</td></tr>`).join("");
   };
   document.querySelectorAll(".toolbar select, .toolbar input").forEach(el => el.oninput = render);
@@ -258,13 +258,14 @@ function ridePage(id) {
       ${a.avg_temp != null ? stat(fmt.temp(a.avg_temp), "Avg temp") : ""}
       ${a.calories ? stat(fmt.int(a.calories), "Calories") : ""}
     </div>
-    ${hasGps ? `<div id="map" class="map"></div>${a.indoor ? '<div class="legend-note">White roads are every route you have ridden in this Zwift world.</div>' : ""}` : ""}
-    <h2>Ride data</h2>
-    <div class="panel" id="ride-charts"><div class="readout" id="readout">Hover a chart to see that moment on every chart and on the map.</div></div>
+    <div class="ride-view${hasGps ? "" : " nomap"}">
+      ${hasGps ? `<div class="ride-map"><div id="map" class="map"></div>${a.category === "zwift" ? '<div class="legend-note">White roads are every route you have ridden in this Zwift world.</div>' : ""}</div>` : ""}
+      <div class="panel" id="ride-charts"><div class="readout" id="readout">Hover a chart to see that moment on every chart and on the map.</div></div>
+    </div>
     ${bests.length ? `<h2>Best power</h2><div class="panel"><div class="chart"><canvas id="c-bests"></canvas></div></div>` : ""}
     ${efforts.length ? `<h2>Segments</h2><div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Time</th>
       <th class="num">Speed</th><th class="num">Avg W</th><th class="num">HR</th><th class="num">Rank</th></tr></thead><tbody id="efforts">
-      ${efforts.map(e => `<tr data-sid="${e.sid}"><td class="title">${esc(e.name)}</td><td><span class="badge ${e.kind}">${e.kind}</span></td>
+      ${efforts.map(e => `<tr data-sid="${e.sid}" data-t0="${e.start_t}" data-t1="${e.end_t}"><td class="title">${esc(e.name)}</td><td><span class="badge ${e.kind}">${e.kind}</span></td>
         <td class="num">${fmt.dur(e.elapsed_s)}</td><td class="num">${fmt.speed(e.avg_speed)} ${fmt.speedU()}</td>
         <td class="num">${fmt.int(e.avg_power)}</td><td class="num">${fmt.int(e.avg_hr)}</td>
         <td class="num">${e.rank === 1 ? '<span class="badge pr">PR</span> ' : ""}${e.rank} / ${e.effort_count}</td></tr>`).join("")}
@@ -272,7 +273,7 @@ function ridePage(id) {
     ${laps.length > 1 ? `<h2>Laps</h2><div class="scroll"><table><thead><tr><th>#</th><th class="num">Time</th><th class="num">Distance</th>
       <th class="num">Speed</th><th class="num">Avg W</th><th class="num">Max W</th><th class="num">HR</th><th class="num">Cadence</th></tr></thead><tbody>
       ${laps.map(l => `<tr><td>${l.idx + 1}</td><td class="num">${fmt.dur(l.timer_s)}</td><td class="num">${fmt.dist(l.distance_m)} ${fmt.distU()}</td>
-        <td class="num">${fmt.speed(l.avg_speed)}</td><td class="num">${fmt.int(l.avg_power)}</td><td class="num">${fmt.int(l.max_power)}</td>
+        <td class="num">${fmt.speed(l.avg_speed)} ${fmt.speedU()}</td><td class="num">${fmt.int(l.avg_power)}</td><td class="num">${fmt.int(l.max_power)}</td>
         <td class="num">${fmt.int(l.avg_hr)}</td><td class="num">${fmt.int(l.avg_cadence)}</td></tr>`).join("")}</tbody></table></div>` : ""}
     ${devices.length ? `<p class="legend-note">Devices: ${[...new Set(devices.map(d => [d.manufacturer, d.product, d.device_type]
       .filter(v => v && v !== "None" && !/^\d+$/.test(v)).join(" ").replace(/_/g, " ")).filter(Boolean))].map(esc).join(" · ")}</p>` : ""}`;
@@ -294,7 +295,14 @@ function ridePage(id) {
     else dot.setLatLng(ll);
   };
   const hideDot = () => { if (dot) { dot.remove(); dot = null; } };
-  hoverHooks = { show: showAt, hide: hideDot };
+  let bandLine;
+  const bandOnMap = (t0, t1) => {
+    if (bandLine) { bandLine.remove(); bandLine = null; }
+    if (t0 == null || !map) return;
+    const seg = gpsRecs.filter(r => r.t >= t0 && r.t <= t1).map(r => [r.lat_e6 / 1e6, r.lon_e6 / 1e6]);
+    if (seg.length > 1) bandLine = L.polyline(seg, { color: css("--power"), weight: 6 }).addTo(map);
+  };
+  hoverHooks = { show: showAt, hide: hideDot, band: bandOnMap };
   rideCharts(recs, a);
   if (bests.length) {
     const allTime = Object.fromEntries(q("SELECT duration_s, max(watts) w FROM power_bests GROUP BY duration_s").map(r => [r.duration_s, r.w]));
@@ -304,10 +312,14 @@ function ridePage(id) {
     ], { labels: bests.map(b => fmt.durLabel(b.duration_s)), points: true, yTitle: "W" });
   }
   const et = document.getElementById("efforts");
+  if (et) {
+    et.addEventListener("mouseover", e => { const tr = e.target.closest("tr"); if (tr) rideHighlight(+tr.dataset.t0, +tr.dataset.t1); });
+    et.addEventListener("mouseleave", () => rideHighlight(null));
+  }
   if (et) et.onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/segment/" + tr.dataset.sid; };
 }
 
-let hoverHooks = { show() {}, hide() {} };
+let hoverHooks = { show() {}, hide() {}, band() {} };
 
 // One short chart per metric, sharing a time axis. Hovering any of them marks the same
 // moment on all charts (line and dot), in the readout, and on the map.
@@ -327,7 +339,7 @@ function rideCharts(recs, a) {
     panel.innerHTML = `<p class="muted">${a.category === "peloton" ? "Peloton's export only has class totals, not second-by-second data." : "No recorded data."}</p>`;
     return;
   }
-  let hoverT = null;
+  let hoverT = null, band = null;
   const nearest = (data, t) => {
     let lo = 0, hi = data.length - 1;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (data[mid].x < t) lo = mid + 1; else hi = mid; }
@@ -336,6 +348,15 @@ function rideCharts(recs, a) {
   };
   const marker = {
     id: "marker",
+    beforeDatasetsDraw(chart) {
+      if (!band) return;
+      const { ctx, chartArea: ar, scales: { x } } = chart;
+      ctx.save();
+      ctx.fillStyle = css("--accent") + "30";
+      const x0 = x.getPixelForValue(band[0]), x1 = x.getPixelForValue(band[1]);
+      ctx.fillRect(x0, ar.top, Math.max(2, x1 - x0), ar.bottom - ar.top);
+      ctx.restore();
+    },
     afterDatasetsDraw(chart) {
       if (hoverT == null) return;
       const { ctx, chartArea: ar, scales: { x, y } } = chart;
@@ -362,6 +383,10 @@ function rideCharts(recs, a) {
       <div class="mini-chart${last ? " last" : ""}"><canvas></canvas></div>`;
     panel.appendChild(box);
     m.data = pts.map(r => ({ x: r.t, y: r[m.key] == null ? null : r[m.key] * m.k }));
+    const vals = m.data.map(d => d.y).filter(v => v != null).sort((p, q) => p - q);
+    const top = vals[Math.floor(vals.length * 0.995)] ?? 1;   // ignore rare spikes when scaling
+    const nice = v => { const st = v > 200 ? 100 : v > 50 ? 20 : v > 20 ? 10 : 5; return Math.ceil(v / st) * st; };
+    const yMax = m.key === "alt_dm" ? undefined : nice(top * 1.1);
     const c = new Chart(box.querySelector("canvas"), {
       type: "line",
       data: { datasets: [{ data: m.data, borderColor: m.color, backgroundColor: m.fill ? m.color + "33" : m.color,
@@ -372,7 +397,8 @@ function rideCharts(recs, a) {
         plugins: { legend: { display: false }, tooltip: { enabled: false } },
         scales: {
           x: { type: "linear", min: 0, max: recs.at(-1).t, ticks: { display: last, callback: v => fmt.dur(v), maxTicksLimit: 10 } },
-          y: { beginAtZero: m.key !== "alt_dm", ticks: { maxTicksLimit: 3 }, afterFit: s => { s.width = 48; } },
+          y: { beginAtZero: m.key !== "alt_dm", max: yMax, ticks: { maxTicksLimit: 3, callback: v => Math.round(v).toLocaleString() },
+               afterFit: s => { s.width = 48; } },
         },
       },
       plugins: [marker],
@@ -400,7 +426,14 @@ function rideCharts(recs, a) {
     }, { passive: false });
   });
   panel.addEventListener("mouseleave", hide);
+  // Hovering a segment row shades that stretch on every chart and draws it on the map.
+  rideHighlight = (t0, t1) => {
+    band = t0 == null ? null : [t0, t1];
+    all.forEach(c => c.draw());
+    hoverHooks.band(t0, t1);
+  };
 }
+let rideHighlight = () => {};
 
 // ------------------------------------------------------------ trends
 function weekStart(ts) {
@@ -408,14 +441,14 @@ function weekStart(ts) {
   d.setDate(d.getDate() - (d.getDay() + 6) % 7);
   return d.getTime();
 }
-const ymd = ms => new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "2-digit" });
+const ymd = ms => new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 
 function trendsPage() {
   app.innerHTML = `
     <h1>Trends</h1>
     <div class="toolbar"><select id="range"><option value="52">Last 12 months</option><option value="104">Last 2 years</option>
-      <option value="0">All time</option></select>
-      <select id="metric"><option value="hours">Hours per week</option><option value="dist">Distance per week</option></select></div>
+      <option value="0">All time (by month)</option></select>
+      <select id="metric"><option value="hours">Hours</option><option value="dist">Distance</option></select></div>
     <div class="panel"><div class="chart tall"><canvas id="c-weekly"></canvas></div></div>
     <h2>FTP estimate</h2>
     <div class="panel"><div class="chart"><canvas id="c-ftp"></canvas></div>
@@ -433,18 +466,25 @@ function trendsPage() {
     const weeks = +document.getElementById("range").value, metric = document.getElementById("metric").value;
     const now = weekStart(Date.now() / 1000);
     const first = weeks ? now - (weeks - 1) * 7 * 864e5 : weekStart(acts[0].start_ts);
-    const keys = []; for (let w = first; w <= now; w += 7 * 864e5) keys.push(weekStart(w / 1000 + 43200));
+    const monthly = !weeks;
+    const monthStart = ts => { const d = new Date(ts * 1000); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); };
+    const bucket = monthly ? monthStart : weekStart;
+    const keys = [];
+    if (monthly) { for (let d = new Date(monthStart(acts[0].start_ts)); d <= Date.now(); d.setMonth(d.getMonth() + 1)) keys.push(d.getTime()); }
+    else for (let w = first; w <= now; w += 7 * 864e5) keys.push(weekStart(w / 1000 + 43200));
     const idx = Object.fromEntries(keys.map((k, i) => [k, i]));
     const out = Object.fromEntries(cats.map(c => [c, new Array(keys.length).fill(0)]));
     for (const r of acts) {
-      const i = idx[weekStart(r.start_ts)];
+      const i = idx[bucket(r.start_ts)];
       if (i == null) continue;
       out[r.category][i] += metric === "hours" ? (r.moving_s || 0) / 3600 : (r.distance_m || 0) / (imperial ? 1609.344 : 1000);
     }
     const round = v => Math.round(v * 10) / 10;
     lineChart(document.getElementById("c-weekly"), [
       ...cats.map(c => ({ label: CATS[c] || c, data: out[c].map(round), backgroundColor: css("--" + c), stack: "s" })),
-    ], { type: "bar", labels: keys.map(ymd), zero: true, yTitle: metric === "hours" ? "hours" : fmt.distU(),
+    ], { type: "bar", labels: keys.map(k => monthly ? new Date(k).toLocaleDateString(undefined, { month: "short", year: "numeric" }) : "Week of " + ymd(k)),
+         zero: true, yTitle: (metric === "hours" ? "hours" : fmt.distU()) + (monthly ? " per month" : " per week"),
+         tooltip: { filter: it => it.parsed.y > 0, callbacks: { footer: its => "Total: " + its.reduce((t, i) => t + i.parsed.y, 0).toLocaleString(undefined, { maximumFractionDigits: 1 }) } },
          x: { stacked: true, ticks: { maxTicksLimit: 14 } }, y: { stacked: true } });
   };
   document.getElementById("range").oninput = drawWeekly;
@@ -511,7 +551,7 @@ function segmentsPage() {
         JOIN segment_efforts e ON e.segment_id = s.id JOIN activities a ON a.id = e.activity_id
         WHERE s.world = ? ${kind ? "AND (s.kind = ? OR s.kind = 'custom')" : ""} GROUP BY s.id
         ORDER BY s.origin = 'named' DESC, s.effort_count DESC, s.id`, kind ? [world, kind] : [world]);
-    document.getElementById("s-count").textContent = `${rows.length} segments`;
+    document.getElementById("s-count").textContent = `${rows.length.toLocaleString()} segments`;
     document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}</td>
       <td><span class="badge ${s.kind}">${s.kind}</span></td><td class="num">${fmt.dist(s.distance_m)} ${fmt.distU()}</td>
       <td class="num">${s.avg_grade == null ? "–" : s.avg_grade.toFixed(1) + "%"}</td><td class="num">${s.effort_count}</td>

@@ -46,6 +46,11 @@ Peloton's workout CSV export (Peloton profile → Workouts → Download). The CS
 class totals (output, average watts, cadence, distance, heart rate), so Peloton rides have
 no charts or map. Re-importing a newer export adds only new classes.
 
+A one-time calibration fix was applied (Dec 2026): the Peloton read high, so average
+watts and total output of classes before 2026 were multiplied by 0.75, which lines its
+40–70 minute rides up with Zwift rides of the same length in the same years. The corrected
+CSV is `peloton-workouts.csv`; the untouched export is `peloton-workouts.original.csv`.
+
 In the app, the Outdoor / Zwift / Peloton checkboxes at the top choose which rides count
 in the ride list and trends.
 
@@ -77,6 +82,10 @@ Computed at import (and by `rebuild-segments`):
 
 * **Climbs**: sections with at least 30 m of gain, 400 m length and 3% average grade.
 * **Sprints**: the fastest flat 400 m of a ride, if clearly above the ride's average speed.
+* **Descents**: the same search as climbs, downhill. Every segment is labelled by what the
+  road actually does (climb ≥ 2%, descent ≤ −1%, otherwise flat or sprint).
+* **Names** come from OpenStreetMap (road and town of each end, looked up once and cached in
+  `places.json`); Zwift segments are named after the route you usually ride them on.
 * A climb or sprint becomes a segment once it shows up on two or more rides
   (starts and ends within 80 m). Zwift worlds are handled the same way in their virtual coordinates.
 * **Named segments** live in `segments.json` (name, world, start and end coordinates).

@@ -107,12 +107,13 @@ def load_tracks(con):
 
 # ---------------------------------------------------------------- detection
 
-def detect_climbs(tr):
+def detect_climbs(tr, sign=1):
+    """Sustained climbs (sign=1), or descents (sign=-1: the same search on the inverted profile)."""
     ok = ~np.isnan(tr.alt)
     if ok.sum() < 20 or tr.d[-1] < CLIMB_MIN_LEN:
         return []
     grid = np.arange(0, tr.d[-1], GRID_M)
-    alt = np.interp(grid, tr.d[ok], tr.alt[ok])
+    alt = sign * np.interp(grid, tr.d[ok], tr.alt[ok])
     k = 5
     alt = np.convolve(np.pad(alt, (k // 2, k // 2), mode="edge"), np.ones(k) / k, mode="valid")
     out = []
@@ -125,7 +126,7 @@ def detect_climbs(tr):
         if alt[peak] - alt[j] > tol or j == len(alt) - 1:
             length = (peak - i0) * GRID_M
             if gain >= CLIMB_MIN_GAIN and length >= CLIMB_MIN_LEN and 100 * gain / length >= CLIMB_MIN_GRADE:
-                out.append(("climb", grid[i0], grid[peak]))
+                out.append(("climb" if sign > 0 else "descent", grid[i0], grid[peak]))
             i0 = peak = j
         elif alt[j] < alt[i0]:
             i0 = peak = j
@@ -193,12 +194,30 @@ def polyline_of(tr, i0, i1, step_m=40):
     return out
 
 
+def classify(detected, grade):
+    """Label by what the road actually does: never call a downhill a climb."""
+    if grade is None:
+        return detected
+    if grade >= 2:
+        return "climb"
+    if grade <= -1:
+        return "descent"
+    return "sprint" if detected == "sprint" else "flat"
+
+
 def seg_from(tr, i0, i1, kind, origin, name=None):
     alts = tr.alt[i0:i1 + 1]
-    gain = float(np.nansum(np.clip(np.diff(alts), 0, None))) if not np.isnan(alts).all() else None
-    net = float(alts[-1] - alts[0]) if not (np.isnan(alts[0]) or np.isnan(alts[-1])) else None
+    gain = net = None
+    if not np.isnan(alts).all():
+        a = alts[~np.isnan(alts)]
+        k = min(5, len(a))
+        sm = np.convolve(np.pad(a, (k // 2, k - 1 - k // 2), mode="edge"), np.ones(k) / k, mode="valid")
+        gain = float(np.clip(np.diff(sm), 0, None).sum())
+        net = float(sm[-1] - sm[0])
     length = float(tr.d[i1] - tr.d[i0])
     grade = 100 * net / length if net is not None and length else None
+    if origin == "auto":
+        kind = classify(kind, grade)
     seg = dict(kind=kind, origin=origin, world=tr.world,
                start=(float(tr.lat[i0]), float(tr.lon[i0])), end=(float(tr.lat[i1]), float(tr.lon[i1])),
                distance_m=length, elev_gain_m=gain, avg_grade=grade, polyline=polyline_of(tr, i0, i1))
@@ -207,11 +226,36 @@ def seg_from(tr, i0, i1, kind, origin, name=None):
 
 
 def auto_name(seg):
+    """Fallback name; rebuild() replaces it with a place-based one when it can."""
     where = "" if seg["world"] == "outdoor" else seg["world"].replace("-", " ").title() + " "
-    km = seg["distance_m"] / 1000
-    if seg["kind"] == "climb":
-        return f"{where}climb {km:.1f} km @ {seg['avg_grade'] or 0:.1f}%".strip().capitalize()
-    return f"{where}sprint {seg['distance_m']:.0f} m".strip().capitalize()
+    return f"{where}{seg['kind']} {seg['distance_m'] / 1000:.1f} km".strip().capitalize()
+
+
+def place_name(seg, efforts, titles, lookup):
+    """Outdoors: road (and town) from OpenStreetMap. Zwift: the route you usually ride it on."""
+    kind = seg["kind"]
+    if seg["world"] != "outdoor":
+        import collections
+        import re
+        world = seg["world"].replace("-", " ").title()
+        routes = collections.Counter()
+        for e in efforts:
+            t = titles.get(e["activity_id"]) or ""
+            t = re.sub(r"\s+in\s+[A-Z][\w ]*$", "", t).strip()   # "Road to Sky in Watopia" -> "Road to Sky"
+            if t and not re.match(r"^(Zwift|Workout|Zone|Endurance|SST|\d)", t):
+                routes[t] += 1
+        on = f" on {routes.most_common(1)[0][0]}" if routes else ""
+        return f"{world} {kind}{on}"
+    a, b = lookup(*seg["start"]), lookup(*seg["end"])
+    if not a and not b:
+        return None
+    road_a, road_b = (a or {}).get("road"), (b or {}).get("road")
+    town = (a or {}).get("town") or (b or {}).get("town")
+    if road_a and road_b and road_a != road_b:
+        where = f"{road_a} to {road_b}"
+    else:
+        where = road_a or road_b or "Unnamed road"
+    return f"{where} {kind}" + (f", {town}" if town else "")
 
 
 # ---------------------------------------------------------------- named segments
@@ -302,14 +346,16 @@ def effort(tr, s, e):
 
 # ---------------------------------------------------------------- rebuild
 
-def rebuild(con):
+def rebuild(con, lookup=lambda lat, lon: None):
+    """`lookup(lat, lon)` -> {"road", "town"} or None, used to name outdoor segments."""
     ensure_schema(con)
+    titles = dict(con.execute("SELECT id, title FROM activities"))
     print("segments: loading tracks ...")
     tracks = load_tracks(con)
 
     cands = []
     for tr in tracks:
-        for kind, d0, d1 in detect_climbs(tr) + detect_sprint(tr):
+        for kind, d0, d1 in detect_climbs(tr) + detect_climbs(tr, -1) + detect_sprint(tr):
             c = candidate(tr, kind, d0, d1)
             if c:
                 cands.append(c)
@@ -344,6 +390,8 @@ def rebuild(con):
         efforts = [e for tr in by_world.get(seg["world"], []) for e in match(seg, tr)]
         if seg["origin"] == "auto" and len({e["activity_id"] for e in efforts}) < MIN_RIDES:
             continue
+        if seg["origin"] == "auto":
+            seg["name"] = place_name(seg, efforts, titles, lookup) or seg["name"]
         sid = con.execute(
             "INSERT INTO segments (name, kind, origin, world, start_lat, start_lon, end_lat, end_lon, "
             "distance_m, elev_gain_m, avg_grade, polyline, effort_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -358,6 +406,11 @@ def rebuild(con):
                 (sid, e["activity_id"], e["start_t"], e["end_t"], e["elapsed_s"], e["distance_m"],
                  e["avg_power"], e["avg_hr"], e["avg_cadence"], e["avg_speed"], rank))
         total += len(efforts)
+    # Same name twice (e.g. two climbs on one road): add the length to tell them apart.
+    dupes = con.execute("SELECT name FROM segments GROUP BY name HAVING count(*) > 1").fetchall()
+    for (name,) in dupes:
+        con.execute("UPDATE segments SET name = name || ' (' || printf('%.1f', distance_m / 1000.0) || ' km)' "
+                    "WHERE name = ?", (name,))
     con.commit()
     n = con.execute("SELECT count(*) FROM segments").fetchone()[0]
     print(f"segments: {n} segments, {total} efforts")
