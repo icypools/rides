@@ -592,7 +592,7 @@ function segmentPage(id) {
   app.innerHTML = `
     <h1>${esc(s.name)}</h1>
     <div class="sub"><span class="badge ${s.kind}">${s.kind}</span> ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}
-      · ${s.origin === "named" ? "named in segments.json" : "found automatically"}</div>
+      · ${s.origin === "named" ? "named segment" : "found automatically"}</div>
     <div class="stats">
       <div class="stat"><b>${fmt.dist(s.distance_m)} ${fmt.distU()}</b><span>Distance</span></div>
       <div class="stat"><b>${s.avg_grade == null ? "–" : s.avg_grade.toFixed(1) + "%"}</b><span>Avg grade</span></div>
@@ -614,7 +614,7 @@ function segmentPage(id) {
         <td class="num">${fmt.dur(e.elapsed_s)}</td><td class="num">${fmt.speed(e.avg_speed)} ${fmt.speedU()}</td>
         <td class="num">${fmt.int(e.avg_power)}</td><td class="num">${fmt.int(e.avg_hr)}</td><td class="num">${fmt.int(e.avg_cadence)}</td>
         <td class="num">${e.rank === 1 ? '<span class="badge pr">PR</span>' : e.rank}</td></tr>`).join("")}</tbody></table></div>
-    <p class="legend-note">To give this segment a name, add it to <code>segments.json</code> with
+    <p class="legend-note">To give this segment a name, add it to <code>${s.world === "outdoor" ? "~/Library/Application Support/Ridelog/my-segments.json" : "segments.json"}</code> with
       <code>"world": "${esc(s.world)}", "start": [${s.start_lat.toFixed(6)}, ${s.start_lon.toFixed(6)}], "end": [${s.end_lat.toFixed(6)}, ${s.end_lon.toFixed(6)}]</code>
       and run <code>./ride.py rebuild-segments</code>.</p>`;
   drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5 }], s.world);

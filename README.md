@@ -97,6 +97,8 @@ Computed at import (and by `rebuild-segments`):
   profile coloured by gradient; hover it or the route on the map for the gradient at that spot.
   It includes Zwift's own KOM climbs (start, end and length taken from the MIT-licensed
   [zwift-data](https://github.com/andipaetzold/zwift-data) package) and the Alpe du Zwift bends.
+* **Your own named segments** (real roads) go in `~/Library/Application Support/Ridelog/my-segments.json`,
+  same format, so no real places end up in the repo.
 * **Climb Portal climbs** come from ride titles ("Climb Portal: Mt Fuji at 100% Elevation"):
   bottom of the climb to its highest point, a segment even if ridden once.
 * **Overlaps**: an auto climb that is mostly a named climb (or the same climb found on another

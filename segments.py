@@ -3,6 +3,7 @@ from segments.json. Everything here is recomputed from the records table, so
 `ride.py rebuild-segments` can be run at any time.
 """
 import json
+import os
 import re
 import math
 from pathlib import Path
@@ -219,7 +220,7 @@ def overlap(a, b):
 def part_of_named(seg, named):
     """An auto segment that is a piece of a named climb is called after it, e.g. "Ventoux KOM, top 10.0 km".
     Returns (name, the named climb's name) or None."""
-    if seg["kind"] != "climb":
+    if seg["kind"] != "climb" or seg["world"] == "outdoor":   # outdoors the road names already say where
         return None
     for o in named:
         if o["world"] != seg["world"] or o["distance_m"] <= seg["distance_m"]:
@@ -304,10 +305,16 @@ def place_name(seg, efforts, titles, lookup):
 
 # ---------------------------------------------------------------- named segments
 
+# Your own named segments (real roads, so real places) live with your data, outside the repo.
+MY_SEGMENTS_FILE = Path(os.environ.get("RIDELOG_APP_DIR", "~/Library/Application Support/Ridelog")).expanduser() / "my-segments.json"
+
+
 def load_named():
-    if not SEGMENTS_FILE.exists():
-        return []
-    return json.loads(SEGMENTS_FILE.read_text()).get("segments", [])
+    out = []
+    for f in (SEGMENTS_FILE, MY_SEGMENTS_FILE):
+        if f.exists():
+            out += json.loads(f.read_text()).get("segments", [])
+    return out
 
 
 def resolve_named(spec, tracks):
