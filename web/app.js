@@ -439,10 +439,10 @@ function ridePage(id) {
   const bests = q("SELECT duration_s, watts FROM power_bests WHERE activity_id = ? ORDER BY duration_s", [id]);
   const efforts = q(`SELECT e.*, s.name, s.kind, s.id sid, s.effort_count, s.distance_m, s.avg_grade FROM segment_efforts e JOIN segments s ON s.id = e.segment_id
                      WHERE e.activity_id = ? ORDER BY e.start_t, e.end_t DESC`, [id]);
+  const effW = efforts.some(e => e.avg_power), effHr = efforts.some(e => e.avg_hr);   // columns only when there's data
   // A segment ridden inside a longer one of the same kind (a short climb within a long climb) is its sub-segment.
   for (const e of efforts) e.nested = efforts.some(p => p !== e && p.kind === e.kind && p.start_t <= e.start_t && p.end_t >= e.end_t
                                                      && (p.end_t - p.start_t) > (e.end_t - e.start_t));
-  const devices = q("SELECT DISTINCT manufacturer, product, device_type FROM devices WHERE activity_id = ? AND manufacturer IS NOT NULL", [id]);
   const stat = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
   const hasGps = a.has_gps;
   app.innerHTML = `
@@ -465,12 +465,12 @@ function ridePage(id) {
       <div class="ride-side">
       <div class="panel" id="ride-charts"><div class="readout" id="readout">Hover a chart to see that moment on every chart and on the map.</div></div>
     ${efforts.length ? `<h2>Segments</h2><div class="scroll seg-box" id="seg-box"><table><thead><tr><th>Segment</th><th></th><th class="num">Length</th><th class="num">Grade</th><th class="num">Time</th>
-      <th class="num">Speed</th><th class="num">Avg W</th><th class="num">HR</th><th class="num">Rank</th></tr></thead><tbody id="efforts">
+      <th class="num">Speed</th>${effW ? '<th class="num">Avg W</th>' : ""}${effHr ? '<th class="num">HR</th>' : ""}<th class="num">Rank</th></tr></thead><tbody id="efforts">
       ${efforts.map(e => `<tr data-sid="${e.sid}" data-t0="${e.start_t}" data-t1="${e.end_t}"><td class="title${e.nested ? " nested" : ""}">${esc(e.name)}</td><td><span class="badge ${e.kind}">${e.kind}</span></td>
         <td class="num">${fmt.dist(e.distance_m)} ${fmt.distU()}</td>
         <td class="num">${e.kind === "sprint" || e.avg_grade == null ? "–" : e.avg_grade.toFixed(1) + "%"}</td>
         <td class="num">${fmt.dur(e.elapsed_s)}</td><td class="num">${fmt.speed(e.avg_speed)} ${fmt.speedU()}</td>
-        <td class="num">${fmt.int(e.avg_power)}</td><td class="num">${fmt.int(e.avg_hr)}</td>
+        ${effW ? `<td class="num">${fmt.int(e.avg_power)}</td>` : ""}${effHr ? `<td class="num">${fmt.int(e.avg_hr)}</td>` : ""}
         <td class="num">${e.rank === 1 ? '<span class="badge pr">PR</span> ' : ""}${e.rank} / ${e.effort_count}</td></tr>`).join("")}
       </tbody></table></div>` : ""}
     ${bests.length ? `<h2>Best power</h2><div class="panel"><div class="chart"><canvas id="c-bests"></canvas></div></div>` : ""}
@@ -479,8 +479,6 @@ function ridePage(id) {
       ${laps.map(l => `<tr><td>${l.idx + 1}</td><td class="num">${fmt.dur(l.timer_s)}</td><td class="num">${fmt.dist(l.distance_m)} ${fmt.distU()}</td>
         <td class="num">${fmt.speed(l.avg_speed)} ${fmt.speedU()}</td><td class="num">${fmt.int(l.avg_power)}</td><td class="num">${fmt.int(l.max_power)}</td>
         <td class="num">${fmt.int(l.avg_hr)}</td><td class="num">${fmt.int(l.avg_cadence)}</td></tr>`).join("")}</tbody></table></div>` : ""}
-    ${devices.length ? `<p class="legend-note">Devices: ${[...new Set(devices.map(d => [d.manufacturer, d.product, d.device_type]
-      .filter(v => v && v !== "None" && !/^\d+$/.test(v)).join(" ").replace(/_/g, " ")).filter(Boolean))].map(esc).join(" · ")}</p>` : ""}
       </div>
     </div>`;
 
