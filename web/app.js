@@ -525,7 +525,7 @@ function ridePage(id) {
       if (!box.isConnected) return removeEventListener("resize", fit);
       // Room below the charts once they are pinned under the header: the whole box fits on screen.
       const ch = document.getElementById("ride-charts").getBoundingClientRect(), top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--hdr")) || 52;
-      box.style.maxHeight = Math.max(220, innerHeight - (top + 12) - ch.height - (box.getBoundingClientRect().top - ch.bottom) - 16) + "px";
+      box.style.maxHeight = Math.max(220, innerHeight - (top + 12) - ch.height - (box.getBoundingClientRect().top - ch.bottom) - 40) + "px";   // 40 px of space below
     };
     fit(); addEventListener("resize", fit);
   }
