@@ -697,7 +697,7 @@ function trendsPage() {
     <div class="toolbar"><select id="range"><option value="52">Last 12 months</option><option value="104">Last 2 years</option>
       <option value="0">All time</option></select>
       <select id="period"><option value="week">By week</option><option value="month">By month</option></select>
-      <select id="metric"><option value="hours">Hours</option><option value="dist">Distance</option><option value="cad">Average cadence</option></select></div>
+      <select id="metric"><option value="hours">Hours</option><option value="dist">Distance</option></select></div>
     <div class="panel"><div class="chart tall clickable"><canvas id="c-weekly"></canvas></div>
       <div class="legend-note">Click a bar to see its rides.</div></div>
     <h2>Everywhere you've ridden</h2>
@@ -709,9 +709,12 @@ function trendsPage() {
     <h2>Best efforts over time</h2>
     <div class="panel"><div class="chart tall"><canvas id="c-bests-time"></canvas></div>
       <div class="legend-note">Best of each month.</div></div>
+    <h2>Average cadence</h2>
+    <div class="panel"><div class="chart"><canvas id="c-cad"></canvas></div>
+      <div class="legend-note">Each month's average for each ride type, weighting each ride by its moving time.</div></div>
     <h2>Best power curve</h2>
     <div class="panel"><div class="chart"><canvas id="c-curve"></canvas></div></div>`;
-  const acts = q(`SELECT start_ts, moving_s, distance_m, category, avg_cadence FROM activities WHERE ${catSql()} ORDER BY start_ts`);
+  const acts = q(`SELECT start_ts, moving_s, distance_m, category FROM activities WHERE ${catSql()} ORDER BY start_ts`);
   if (!acts.length) { app.innerHTML = "<h1>Trends</h1><p class='muted'>No rides selected. Tick a ride type at the top.</p>"; return; }
   const cats = [...new Set(acts.map(r => r.category))];
   const drawLifeMap = lifetimeMap();
@@ -737,23 +740,11 @@ function trendsPage() {
       out[r.category][i] += metric === "hours" ? (r.moving_s || 0) / 3600 : (r.distance_m || 0) / (imperial ? 1609.344 : 1000);
     }
     const round = v => Math.round(v * 10) / 10;
-    // Average cadence: one bar per week or month, each ride weighted by its moving time.
-    const cad = metric === "cad";
-    if (cad) {
-      const sum = new Array(keys.length).fill(0), wt = new Array(keys.length).fill(0);
-      for (const r of acts) {
-        const i = idx[bucket(r.start_ts)];
-        if (i == null || !(r.avg_cadence > 0) || !r.moving_s) continue;
-        sum[i] += r.avg_cadence * r.moving_s; wt[i] += r.moving_s;
-      }
-      out.cad = sum.map((v, i) => wt[i] ? v / wt[i] : null);
-    }
     lineChart(document.getElementById("c-weekly"), [
-      ...(cad ? ["cad"] : cats).map(c => ({ label: cad ? "Average cadence" : catLabel(c), data: out[c].map(v => v == null ? null : cad ? Math.round(v) : round(v)),
-        backgroundColor: cad ? css("--cad") : css("--" + c) || css("--muted"), borderColor: css("--cad"), spanGaps: true, stack: "s" })),
-    ], { type: cad ? "line" : "bar", points: cad, labels: keys.map(k => monthly ? new Date(k).toLocaleDateString(undefined, { month: "short", year: "numeric" }) : "Week of " + ymd(k)),
-         zero: !cad, yTitle: cad ? "rpm" : (metric === "hours" ? "hours" : fmt.distU()) + (monthly ? " per month" : " per week"),
-         tooltip: { filter: it => it.parsed.y > 0, callbacks: { footer: its => cad ? "" : "Total: " + its.reduce((t, i) => t + i.parsed.y, 0).toLocaleString(undefined, { maximumFractionDigits: 1 }) } },
+      ...cats.map(c => ({ label: catLabel(c), data: out[c].map(round), backgroundColor: css("--" + c) || css("--muted"), stack: "s" })),
+    ], { type: "bar", labels: keys.map(k => monthly ? new Date(k).toLocaleDateString(undefined, { month: "short", year: "numeric" }) : "Week of " + ymd(k)),
+         zero: true, yTitle: (metric === "hours" ? "hours" : fmt.distU()) + (monthly ? " per month" : " per week"),
+         tooltip: { filter: it => it.parsed.y > 0, callbacks: { footer: its => "Total: " + its.reduce((t, i) => t + i.parsed.y, 0).toLocaleString(undefined, { maximumFractionDigits: 1 }) } },
          x: { stacked: true, ticks: { maxTicksLimit: 14 } }, y: { stacked: true },
          // Click a bar: the rides in that week or month.
          onClick: (e, els, chart) => {
@@ -773,11 +764,12 @@ function trendsPage() {
   // Power charts for the time frame: best power curve, FTP estimate and monthly bests. The last two
   // share one time axis (same start, end and left edge), so their dates line up.
   function drawPower(since) {
-    charts.filter(c => ["c-curve", "c-ftp", "c-bests-time"].includes(c.canvas.id)).forEach(c => { c.destroy(); charts.splice(charts.indexOf(c), 1); });
+    charts.filter(c => ["c-curve", "c-ftp", "c-bests-time", "c-cad"].includes(c.canvas.id)).forEach(c => { c.destroy(); charts.splice(charts.indexOf(c), 1); });
     const nowMs = Date.now();
     const b20 = q(`SELECT a.start_ts, b.watts FROM power_bests b JOIN activities a ON a.id = b.activity_id
                    WHERE b.duration_s = 1200 AND ${catSql("a.")} ORDER BY a.start_ts`);
-    const firstPower = q(`SELECT min(a.start_ts) t FROM power_bests b JOIN activities a ON a.id = b.activity_id WHERE ${catSql("a.")}`)[0]?.t;
+    const firstPower = q(`SELECT min(a.start_ts) t FROM activities a WHERE ${catSql("a.")}
+        AND (avg_cadence > 0 OR EXISTS (SELECT 1 FROM power_bests b WHERE b.activity_id = a.id))`)[0]?.t;
     if (firstPower == null) return;
     const from = Math.max(since, firstPower) * 1000;
     const timeAxis = { type: "linear", min: from, max: nowMs, ticks: { callback: v => ymd(v), maxTicksLimit: 10 } };
@@ -808,6 +800,16 @@ function trendsPage() {
         FROM power_bests b JOIN activities a ON a.id = b.activity_id WHERE b.duration_s IN (5, 60, 300, 1200) AND ${catSql("a.")}
         AND a.start_ts >= ? GROUP BY m, d ORDER BY m`, [from / 1000]);
     const mid = m => { const [y, mo] = m.split("-").map(Number); return new Date(y, mo - 1, 15).getTime(); };
+
+    // Average cadence by month, one line per ride type, on the same time axis
+    const cadRows = q(`SELECT strftime('%Y-%m', start_ts, 'unixepoch', 'localtime') m, category c,
+        sum(avg_cadence * moving_s) / sum(moving_s) v FROM activities
+        WHERE avg_cadence > 0 AND moving_s > 0 AND start_ts >= ? AND ${catSql()} GROUP BY m, c ORDER BY m`, [from / 1000]);
+    lineChart(document.getElementById("c-cad"), [...new Set(cadRows.map(r => r.c))].map(c => ({
+      label: catLabel(c), borderColor: css("--" + c), backgroundColor: css("--" + c),
+      data: cadRows.filter(r => r.c === c).map(r => ({ x: mid(r.m), y: Math.round(r.v) })),
+    })), { parsing: false, points: true, yTitle: "rpm", x: timeAxis, y: yWidth,
+           tooltip: { mode: "nearest", intersect: false, callbacks: { title: it => new Date(it[0].parsed.x).toLocaleDateString(undefined, { month: "long", year: "numeric" }) } } });
     const colors = { 5: css("--hr"), 60: css("--accent"), 300: css("--cad"), 1200: css("--power") };
     lineChart(document.getElementById("c-bests-time"), [5, 60, 300, 1200].map(d => ({
       label: fmt.durLabel(d), borderColor: colors[d], backgroundColor: colors[d],
