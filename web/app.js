@@ -711,7 +711,7 @@ function trendsPage() {
       <div class="legend-note">Best of each month.</div></div>
     <h2>Average cadence</h2>
     <div class="panel"><div class="chart"><canvas id="c-cad"></canvas></div>
-      <div class="legend-note">Each month's average for each ride type, weighting each ride by its moving time.</div></div>
+      <div class="legend-note">Each month's average over the ride types ticked at the top, weighting each ride by its moving time.</div></div>
     <h2>Best power curve</h2>
     <div class="panel"><div class="chart"><canvas id="c-curve"></canvas></div></div>`;
   const acts = q(`SELECT start_ts, moving_s, distance_m, category FROM activities WHERE ${catSql()} ORDER BY start_ts`);
@@ -801,14 +801,14 @@ function trendsPage() {
         AND a.start_ts >= ? GROUP BY m, d ORDER BY m`, [from / 1000]);
     const mid = m => { const [y, mo] = m.split("-").map(Number); return new Date(y, mo - 1, 15).getTime(); };
 
-    // Average cadence by month, one line per ride type, on the same time axis
-    const cadRows = q(`SELECT strftime('%Y-%m', start_ts, 'unixepoch', 'localtime') m, category c,
+    // Average cadence by month over the ticked ride types, on the same time axis
+    const cadRows = q(`SELECT strftime('%Y-%m', start_ts, 'unixepoch', 'localtime') m,
         sum(avg_cadence * moving_s) / sum(moving_s) v FROM activities
-        WHERE avg_cadence > 0 AND moving_s > 0 AND start_ts >= ? AND ${catSql()} GROUP BY m, c ORDER BY m`, [from / 1000]);
-    lineChart(document.getElementById("c-cad"), [...new Set(cadRows.map(r => r.c))].map(c => ({
-      label: catLabel(c), borderColor: css("--" + c), backgroundColor: css("--" + c),
-      data: cadRows.filter(r => r.c === c).map(r => ({ x: mid(r.m), y: Math.round(r.v) })),
-    })), { parsing: false, points: true, yTitle: "rpm", x: timeAxis, y: yWidth,
+        WHERE avg_cadence > 0 AND moving_s > 0 AND start_ts >= ? AND ${catSql()} GROUP BY m ORDER BY m`, [from / 1000]);
+    lineChart(document.getElementById("c-cad"), [{
+      label: "Average cadence", borderColor: css("--cad"), backgroundColor: css("--cad"),
+      data: cadRows.map(r => ({ x: mid(r.m), y: Math.round(r.v) })),
+    }], { parsing: false, points: true, yTitle: "rpm", x: timeAxis, y: yWidth,
            tooltip: { mode: "nearest", intersect: false, callbacks: { title: it => new Date(it[0].parsed.x).toLocaleDateString(undefined, { month: "long", year: "numeric" }) } } });
     const colors = { 5: css("--hr"), 60: css("--accent"), 300: css("--cad"), 1200: css("--power") };
     lineChart(document.getElementById("c-bests-time"), [5, 60, 300, 1200].map(d => ({
