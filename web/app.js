@@ -438,7 +438,10 @@ function ridePage(id) {
   const laps = q("SELECT * FROM laps WHERE activity_id = ? ORDER BY idx", [id]);
   const bests = q("SELECT duration_s, watts FROM power_bests WHERE activity_id = ? ORDER BY duration_s", [id]);
   const efforts = q(`SELECT e.*, s.name, s.kind, s.id sid, s.effort_count, s.distance_m, s.avg_grade FROM segment_efforts e JOIN segments s ON s.id = e.segment_id
-                     WHERE e.activity_id = ? ORDER BY e.start_t`, [id]);
+                     WHERE e.activity_id = ? ORDER BY e.start_t, e.end_t DESC`, [id]);
+  // A segment ridden inside a longer one of the same kind (a short climb within a long climb) is its sub-segment.
+  for (const e of efforts) e.nested = efforts.some(p => p !== e && p.kind === e.kind && p.start_t <= e.start_t && p.end_t >= e.end_t
+                                                     && (p.end_t - p.start_t) > (e.end_t - e.start_t));
   const devices = q("SELECT DISTINCT manufacturer, product, device_type FROM devices WHERE activity_id = ? AND manufacturer IS NOT NULL", [id]);
   const stat = (v, l) => `<div class="stat"><b>${v}</b><span>${l}</span></div>`;
   const hasGps = a.has_gps;
@@ -464,7 +467,7 @@ function ridePage(id) {
     ${bests.length ? `<h2>Best power</h2><div class="panel"><div class="chart"><canvas id="c-bests"></canvas></div></div>` : ""}
     ${efforts.length ? `<h2>Segments</h2><div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Length</th><th class="num">Grade</th><th class="num">Time</th>
       <th class="num">Speed</th><th class="num">Avg W</th><th class="num">HR</th><th class="num">Rank</th></tr></thead><tbody id="efforts">
-      ${efforts.map(e => `<tr data-sid="${e.sid}" data-t0="${e.start_t}" data-t1="${e.end_t}"><td class="title">${esc(e.name)}</td><td><span class="badge ${e.kind}">${e.kind}</span></td>
+      ${efforts.map(e => `<tr data-sid="${e.sid}" data-t0="${e.start_t}" data-t1="${e.end_t}"><td class="title${e.nested ? " nested" : ""}">${esc(e.name)}</td><td><span class="badge ${e.kind}">${e.kind}</span></td>
         <td class="num">${fmt.dist(e.distance_m)} ${fmt.distU()}</td>
         <td class="num">${e.kind === "sprint" || e.avg_grade == null ? "–" : e.avg_grade.toFixed(1) + "%"}</td>
         <td class="num">${fmt.dur(e.elapsed_s)}</td><td class="num">${fmt.speed(e.avg_speed)} ${fmt.speedU()}</td>
@@ -970,6 +973,13 @@ function segmentPage(id) {
   const efforts = q(`SELECT e.*, a.start_ts, a.title FROM segment_efforts e JOIN activities a ON a.id = e.activity_id
                      WHERE e.segment_id = ? ORDER BY a.start_ts DESC`, [id]);
   const best = efforts.reduce((b, e) => e.elapsed_s < b.elapsed_s ? e : b, efforts[0]);
+  // Longer segments this one sits inside, and shorter ones inside it (same kind, ridden together).
+  const family = sql => q(`SELECT s.id, s.name, s.distance_m, s.avg_grade, avg(b.start_t - a.start_t) pos FROM segment_efforts a
+      JOIN segment_efforts b ON b.activity_id = a.activity_id AND b.segment_id <> a.segment_id AND ${sql}
+      JOIN segments s ON s.id = b.segment_id WHERE a.segment_id = ? AND s.kind = ? GROUP BY s.id ORDER BY pos`, [id, s.kind]);
+  const parents = family("b.start_t <= a.start_t AND b.end_t >= a.end_t AND b.end_t - b.start_t > a.end_t - a.start_t");
+  const subs = family("b.start_t >= a.start_t AND b.end_t <= a.end_t AND b.end_t - b.start_t < a.end_t - a.start_t");
+  const segLink = x => `<a href="#/segment/${x.id}">${esc(x.name)}</a> <span class="muted">${fmt.dist(x.distance_m)} ${fmt.distU()}${x.avg_grade == null ? "" : " · " + x.avg_grade.toFixed(1) + "%"}</span>`;
   app.innerHTML = `
     <h1>${esc(s.name)}</h1>
     <div class="sub"><span class="badge ${s.kind}">${s.kind}</span> ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}
@@ -981,6 +991,8 @@ function segmentPage(id) {
       <div class="stat"><b>${efforts.length}</b><span>Efforts</span></div>
       <div class="stat"><b>${best ? fmt.dur(best.elapsed_s) : "–"}</b><span>Best time</span></div>
     </div>
+    ${parents.length ? `<div class="seg-family"><b>Part of</b><span>${parents.map(segLink).join("<br>")}</span></div>` : ""}
+    ${subs.length ? `<div class="seg-family"><b>Includes</b><span>${subs.map(segLink).join("<br>")}</span></div>` : ""}
     <div id="map" class="map"></div>
     ${(s.kind === "climb" || s.kind === "descent") && best ? `<h2>Elevation profile</h2>
     <div class="panel"><div class="readout" id="p-readout">Hover the profile or the route on the map to see the gradient there.</div>

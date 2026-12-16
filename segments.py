@@ -19,6 +19,8 @@ GRID_M = 25            # resample step along the route for climb detection
 CLIMB_MIN_GAIN = 30    # m
 CLIMB_MIN_LEN = 400    # m
 CLIMB_MIN_GRADE = 3.0  # %
+LONG_CLIMB_GRADE = 2.0   # %: a gentler climb still counts when it is long enough that
+LONG_CLIMB_SCORE = 8000  # ... length (m) x grade (%) reaches this (the lowest climb category)
 KICK_MIN_LEN = 200     # m: short steep pitches ("kicks") are climbs too
 KICK_MAX_LEN = 1200    # m
 KICK_MIN_GAIN = 15     # m
@@ -136,7 +138,9 @@ def detect_climbs(tr, sign=1):
         if alt[peak] - alt[j] > tol or j == len(alt) - 1:
             a, b = trim_flat(alt, i0, peak)
             length, gain = (b - a) * GRID_M, alt[b] - alt[a]
-            if length and gain >= CLIMB_MIN_GAIN and length >= CLIMB_MIN_LEN and 100 * gain / length >= CLIMB_MIN_GRADE:
+            grade = 100 * gain / length if length else 0
+            if length and gain >= CLIMB_MIN_GAIN and length >= CLIMB_MIN_LEN and (
+                    grade >= CLIMB_MIN_GRADE or (grade >= LONG_CLIMB_GRADE and length * grade >= LONG_CLIMB_SCORE)):
                 out.append(("climb" if sign > 0 else "descent", grid[a], grid[b]))
             i0 = peak = j
         elif alt[j] < alt[i0]:
@@ -316,10 +320,11 @@ def shared_m(a, b):
 
 def prune(segs):
     """One segment per stretch of road. Named segments always stay. An auto segment is dropped when
-    it is the same stretch as one already kept (80%+ either way), a piece of a longer climb (unless
-    it is a kick at least 2% steeper than it, or two rides did the piece without the whole), the same
+    it is the same stretch as one already kept (80%+ either way), most (60%+) of a longer climb, a
+    kick inside a climb that is no steeper than the climb, the same
     climb plus some lead-in road, or half-overlaps a busier segment of the same sort without either
-    containing the other. The busiest go first.
+    containing the other. A shorter climb inside a longer one stays, as its sub-segment.
+    The busiest go first.
     Returns (kept, [(dropped, reason)])."""
     kept = [s for s in segs if s["origin"] != "auto"]
     removed = []
@@ -338,9 +343,13 @@ def prune(segs):
             elif inside >= 0.8:                                   # a is a piece of k
                 if steeper(a, k):
                     a.setdefault("inside", []).append(id(k))
-                elif is_kick(a) or (k["origin"] != "auto" and k["world"] != "outdoor") \
-                        or len(a["rides"] - k["rides"]) < 2:
-                    why = f"part of {k['name']}"
+                elif k["origin"] != "auto" and k["world"] != "outdoor":
+                    why = f"part of {k['name']}"                  # Zwift's own climbs: no pieces
+                elif cover >= 0.6:
+                    why = f"most of {k['name']}"
+                elif is_kick(a):
+                    why = f"part of {k['name']}"                  # a kick no steeper than its climb
+                # otherwise a climb of its own inside a longer one: kept, as a sub-segment
             elif cover >= 0.8:                                    # k is a piece of a
                 if k["distance_m"] >= 0.5 * a["distance_m"] and len(a["rides"] - k["rides"]) < 2:
                     why = f"{k['name']} with extra road"
