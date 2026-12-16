@@ -19,8 +19,8 @@ GRID_M = 25            # resample step along the route for climb detection
 CLIMB_MIN_GAIN = 30    # m
 CLIMB_MIN_LEN = 400    # m
 CLIMB_MIN_GRADE = 3.0  # %
-LONG_CLIMB_GRADE = 2.0   # %: a gentler climb still counts when it is long enough that
-LONG_CLIMB_SCORE = 8000  # ... length (m) x grade (%) reaches this (the lowest climb category)
+LONG_CLIMB_GRADE = 1.5  # %: a gentler climb still counts when it gains at least
+LONG_CLIMB_GAIN = 50    # m: ... this much: it stands out on the elevation profile
 KICK_MIN_LEN = 200     # m: short steep pitches ("kicks") are climbs too
 KICK_MAX_LEN = 1200    # m
 KICK_MIN_GAIN = 15     # m
@@ -134,13 +134,13 @@ def detect_climbs(tr, sign=1):
         if alt[j] > alt[peak]:
             peak = j
         gain = alt[peak] - alt[i0]
-        tol = min(25.0, max(10.0, 0.15 * gain))
+        tol = min(30.0, max(10.0, 0.25 * gain))   # a dip this deep ends the climb; shallower ones are part of it
         if alt[peak] - alt[j] > tol or j == len(alt) - 1:
             a, b = trim_flat(alt, i0, peak)
             length, gain = (b - a) * GRID_M, alt[b] - alt[a]
             grade = 100 * gain / length if length else 0
             if length and gain >= CLIMB_MIN_GAIN and length >= CLIMB_MIN_LEN and (
-                    grade >= CLIMB_MIN_GRADE or (grade >= LONG_CLIMB_GRADE and length * grade >= LONG_CLIMB_SCORE)):
+                    grade >= CLIMB_MIN_GRADE or (grade >= LONG_CLIMB_GRADE and gain >= LONG_CLIMB_GAIN)):
                 out.append(("climb" if sign > 0 else "descent", grid[a], grid[b]))
             i0 = peak = j
         elif alt[j] < alt[i0]:
@@ -254,7 +254,35 @@ def big(c):
     return g >= BIG_CLIMB_GAIN or (g >= BIG_KICK_GAIN and 100 * g / c["length"] >= KICK_MIN_GRADE)
 
 
-def cluster(cands):
+def ridden_index(tracks, cell=0.001):
+    """Grid of where every outdoor ride went: cell -> {ride: [distance along the ride (m), ...]}."""
+    idx = {}
+    for tr in tracks:
+        if tr.world != "outdoor":
+            continue
+        for la, lo, d in zip(tr.lat[::3], tr.lon[::3], tr.d[::3]):
+            idx.setdefault((round(la / cell), round(lo / cell)), {}).setdefault(tr.aid, []).append(d)
+    return idx
+
+
+def rides_through(c, idx, cell=0.001):
+    """Rides that pass the candidate's start and then its end, about its length apart (a coarse
+    first look: the segment's real efforts are matched properly later)."""
+    def near(p):
+        ky, kx = round(p[0] / cell), round(p[1] / cell)
+        out = {}
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                for aid, ds in idx.get((ky + dy, kx + dx), {}).items():
+                    out.setdefault(aid, []).extend(ds)
+        return out
+    a, b = near(c["start"]), near(c["end"])
+    L = c["length"]
+    return {aid for aid in a.keys() & b.keys()
+            if any(0.75 * L <= d1 - d0 <= 1.3 * L for d0 in a[aid] for d1 in b[aid])}
+
+
+def cluster(cands, idx=None):
     clusters = []
     for c in sorted(cands, key=lambda c: -c["length"]):
         for cl in clusters:
@@ -268,7 +296,16 @@ def cluster(cands):
         else:
             clusters.append([c])
     need = lambda cl: MIN_SPRINT_RIDES if cl[0]["kind"] == "sprint" else 1 if big(cl[0]) else MIN_RIDES
-    return [cl for cl in clusters if len({c["aid"] for c in cl}) >= need(cl)]
+    # A climb or descent counts once you've ridden it twice, even when each ride's own detection put
+    # its start and end somewhere else (long gentle climbs never start at the same spot twice).
+    def ridden(cl):
+        rides = {c["aid"] for c in cl}
+        if len(rides) >= need(cl):
+            return True
+        c = cl[0]
+        return idx is not None and c["kind"] in ("climb", "descent") and c["world"] == "outdoor" \
+            and len(rides | rides_through(c, idx)) >= MIN_RIDES
+    return [cl for cl in clusters if ridden(cl)]
 
 
 def polyline_of(tr, i0, i1, step_m=40):
@@ -323,7 +360,8 @@ def prune(segs):
     it is the same stretch as one already kept (80%+ either way), most (60%+) of a longer climb, a
     kick inside a climb that is no steeper than the climb, the same
     climb plus some lead-in road, or half-overlaps a busier segment of the same sort without either
-    containing the other. A shorter climb inside a longer one stays, as its sub-segment.
+    containing the other. A shorter climb inside a longer one stays, as its sub-segment. None of
+    that applies when several of its rides never rode the other segment.
     The busiest go first.
     Returns (kept, [(dropped, reason)])."""
     kept = [s for s in segs if s["origin"] != "auto"]
@@ -334,12 +372,18 @@ def prune(segs):
         for k in kept:
             if k["world"] != a["world"] or k["kind"] != a["kind"]:
                 continue
+            # k only stands in for a if you rode k on a's rides: rides that took a but missed k
+            # (they joined the road partway, or turned off before k's end) keep a.
+            # (The same stretch with slightly different ends is still one segment.)
             sh = shared_m(a, k)
             if not sh:
                 continue
             inside, cover = sh / a["distance_m"], sh / k["distance_m"]
+            missed = a["rides"] - k["rides"]
             if inside >= 0.8 and cover >= 0.8:
                 why = f"same stretch as {k['name']}"
+            elif len(missed) >= MIN_RIDES and len(missed) >= 0.3 * len(a["rides"]):
+                continue
             elif inside >= 0.8:                                   # a is a piece of k
                 if steeper(a, k):
                     a.setdefault("inside", []).append(id(k))
@@ -426,7 +470,7 @@ def classify(detected, grade):
         return detected
     if detected == "sprint" and -3 < grade < 2:
         return "sprint"            # a sprint on a slight downhill is still a sprint
-    if grade >= 2:
+    if grade >= LONG_CLIMB_GRADE:
         return "climb"
     if grade <= -1:
         return "descent"
@@ -673,7 +717,7 @@ def rebuild(con, lookup=lambda lat, lon: None):
             c = candidate(tr, kind, d0, d1)
             if c:
                 cands.append(c)
-    clusters = cluster(cands)
+    clusters = cluster(cands, ridden_index(tracks))
 
     segs = []
     specs = load_named()
