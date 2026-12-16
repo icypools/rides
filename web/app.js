@@ -464,8 +464,7 @@ function ridePage(id) {
       ${hasGps ? `<div class="ride-map"><div id="map" class="map"></div></div>` : ""}
       <div class="ride-side">
       <div class="panel" id="ride-charts"><div class="readout" id="readout">Hover a chart to see that moment on every chart and on the map.</div></div>
-    ${bests.length ? `<h2>Best power</h2><div class="panel"><div class="chart"><canvas id="c-bests"></canvas></div></div>` : ""}
-    ${efforts.length ? `<h2>Segments</h2><div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Length</th><th class="num">Grade</th><th class="num">Time</th>
+    ${efforts.length ? `<h2>Segments</h2><div class="scroll seg-box" id="seg-box"><table><thead><tr><th>Segment</th><th></th><th class="num">Length</th><th class="num">Grade</th><th class="num">Time</th>
       <th class="num">Speed</th><th class="num">Avg W</th><th class="num">HR</th><th class="num">Rank</th></tr></thead><tbody id="efforts">
       ${efforts.map(e => `<tr data-sid="${e.sid}" data-t0="${e.start_t}" data-t1="${e.end_t}"><td class="title${e.nested ? " nested" : ""}">${esc(e.name)}</td><td><span class="badge ${e.kind}">${e.kind}</span></td>
         <td class="num">${fmt.dist(e.distance_m)} ${fmt.distU()}</td>
@@ -474,6 +473,7 @@ function ridePage(id) {
         <td class="num">${fmt.int(e.avg_power)}</td><td class="num">${fmt.int(e.avg_hr)}</td>
         <td class="num">${e.rank === 1 ? '<span class="badge pr">PR</span> ' : ""}${e.rank} / ${e.effort_count}</td></tr>`).join("")}
       </tbody></table></div>` : ""}
+    ${bests.length ? `<h2>Best power</h2><div class="panel"><div class="chart"><canvas id="c-bests"></canvas></div></div>` : ""}
     ${laps.length > 1 ? `<h2>Laps</h2><div class="scroll"><table><thead><tr><th>#</th><th class="num">Time</th><th class="num">Distance</th>
       <th class="num">Speed</th><th class="num">Avg W</th><th class="num">Max W</th><th class="num">HR</th><th class="num">Cadence</th></tr></thead><tbody>
       ${laps.map(l => `<tr><td>${l.idx + 1}</td><td class="num">${fmt.dur(l.timer_s)}</td><td class="num">${fmt.dist(l.distance_m)} ${fmt.distU()}</td>
@@ -516,6 +516,18 @@ function ridePage(id) {
       { label: "This ride", data: bests.map(b => Math.round(b.watts)), borderColor: css("--power"), backgroundColor: css("--power") },
       { label: "All-time best", data: bests.map(b => Math.round(allTime[b.duration_s])), borderColor: css("--muted"), backgroundColor: css("--muted"), borderDash: [4, 4] },
     ], { labels: bests.map(b => fmt.durLabel(b.duration_s)), points: true, yTitle: "W" });
+  }
+  // The segments list scrolls in its own box sized to the window, so the map and charts stay in
+  // view while you go down the list and hover a segment.
+  const box = document.getElementById("seg-box");
+  if (box) {
+    const fit = () => {
+      if (!box.isConnected) return removeEventListener("resize", fit);
+      // Room below the charts once they are pinned under the header: the whole box fits on screen.
+      const ch = document.getElementById("ride-charts").getBoundingClientRect(), top = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--hdr")) || 52;
+      box.style.maxHeight = Math.max(220, innerHeight - (top + 12) - ch.height - (box.getBoundingClientRect().top - ch.bottom) - 16) + "px";
+    };
+    fit(); addEventListener("resize", fit);
   }
   const et = document.getElementById("efforts");
   if (et) {
