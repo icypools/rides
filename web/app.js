@@ -53,6 +53,16 @@ function catBoxes() {
     route();
   };
 }
+// The "where" menu on Rides and Segments: one choice shared by both pages, offering only places
+// with rides of the kinds ticked at the top (untick Zwift and the Zwift worlds leave the menu).
+const placeLabel = w => w === "portal" ? "Zwift · Climb Portal" : w === "zwift" ? "Zwift · Other"
+  : ["outdoor", "peloton"].includes(w) ? catLabel(w) : "Zwift · " + w.replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+function placeMenu(id, places) {
+  const cur = localStorage.getItem("place") || "";
+  return `<select id="${id}" onchange="localStorage.setItem('place', this.value)" title="Where: follows the kinds of ride ticked at the top right"><option value="">Everywhere</option>${places.map(w =>
+    `<option value="${esc(w)}" ${w === cur ? "selected" : ""}>${esc(placeLabel(w))}</option>`).join("")}</select>`;
+}
+const placePicked = id => document.getElementById(id).value;
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
@@ -258,8 +268,12 @@ function ridesPage(from, to) {
   const period = from && to ? [from, to] : null;   // a week or month picked on Trends
   const hasCells = !!q1("SELECT 1 x FROM sqlite_master WHERE name = 'route_cells'");
   const years = q("SELECT DISTINCT strftime('%Y', start_ts, 'unixepoch', 'localtime') y FROM activities ORDER BY y DESC").map(r => r.y);
+  const places = q(`SELECT world w FROM activities WHERE ${catSql()} AND world IS NOT NULL GROUP BY world
+      ORDER BY world = 'outdoor' DESC, world = 'peloton' DESC, world = 'zwift', world`).map(r => r.w);
+  if (q1(`SELECT 1 x FROM activities WHERE ${catSql()} AND title LIKE 'Climb Portal:%' LIMIT 1`)) places.push("portal");
   app.innerHTML = `
     <div class="toolbar">
+      ${placeMenu("f-place", places)}
       <select id="f-year"><option value="">All years</option>${years.map(y => `<option>${y}</option>`).join("")}</select>
       <input id="f-text" placeholder="Search titles" size="22">
       ${hasCells ? placeBoxHtml("r") : ""}
@@ -279,7 +293,7 @@ function ridesPage(from, to) {
     home: home?.lat != null ? home : null, count: (p, r) => Object.keys(ridesNear(p, r)).length }) : { places: [] };
   const render = () => {
     const year = document.getElementById("f-year").value,
-      text = document.getElementById("f-text").value.trim();
+      text = document.getElementById("f-text").value.trim(), place = placePicked("f-place");
     const near = picker.places;
     if (!period) sessionStorage.setItem("rideFilter", JSON.stringify({ year, text, near, radius: picker.radius?.() }));
     let away = null;
@@ -292,6 +306,8 @@ function ridesPage(from, to) {
     if (period) { where.push("start_ts >= ? AND start_ts < ?"); p.push(...period); }
     else if (year) { where.push("strftime('%Y', start_ts, 'unixepoch', 'localtime') = ?"); p.push(year); }
     if (text) { where.push("title LIKE ?"); p.push(`%${text}%`); }
+    if (place === "portal") where.push("title LIKE 'Climb Portal:%'");
+    else if (place) { where.push("world = ?"); p.push(place); }
     if (away) where.push(`id IN (${Object.keys(away).join(",") || "NULL"})`);
     const rows = q(`SELECT id, start_ts, title, category, distance_m, moving_s, ascent_m, avg_speed, avg_power, np, avg_hr
       FROM activities ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY start_ts DESC`, p);
@@ -305,7 +321,7 @@ function ridesPage(from, to) {
       <td class="num">${fmt.elev(r.ascent_m)} ${fmt.elevU()}</td><td class="num">${fmt.speed(r.avg_speed)} ${fmt.speedU()}</td>
       <td class="num">${fmt.int(r.avg_power)}</td><td class="num">${fmt.int(r.np)}</td><td class="num">${fmt.int(r.avg_hr)}</td></tr>`).join("");
   };
-  ["f-year", "f-text"].forEach(id => document.getElementById(id).oninput = render);
+  ["f-place", "f-year", "f-text"].forEach(id => document.getElementById(id).oninput = render);
   document.getElementById("rows").onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/ride/" + tr.dataset.id; };
   render();
 }
@@ -907,13 +923,16 @@ const median = a => a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)];
 
 // ------------------------------------------------------------ segments
 function segmentsPage() {
-  const worlds = q("SELECT DISTINCT world FROM segments ORDER BY world = 'outdoor' DESC, world").map(r => r.world);
+  // Like everywhere else, only rides of the kinds ticked at the top count: a segment shows when you
+  // have ridden it on one of them, with its efforts, best and last ride from those rides only.
+  const shown = `JOIN segment_efforts e ON e.segment_id = s.id JOIN activities a ON a.id = e.activity_id AND ${catSql("a.")}`;
+  const worlds = q(`SELECT DISTINCT s.world FROM segments s ${shown} ORDER BY s.world = 'outdoor' DESC, s.world`).map(r => r.world);
+  const hasPortal = !!q1(`SELECT 1 x FROM segments s ${shown} WHERE s.name LIKE '%Climb Portal%' LIMIT 1`);
   app.innerHTML = `
     <h1>Segments</h1>
     <div class="sub">Zwift's own KOM climbs and every Climb Portal climb you have ridden, plus climbs and sprints found on routes you have ridden more than once. Click a column header to sort.</div>
     <div class="toolbar">
-      <select id="s-world">${worlds.map(w => `<option value="${esc(w)}">${w === "outdoor" ? "Outdoor" : "Zwift: " + esc(w.replace(/-/g, " "))}</option>`).join("")}
-        ${q1("SELECT 1 x FROM segments WHERE name LIKE '%Climb Portal%'") ? '<option value="portal">Zwift: Climb Portal</option>' : ""}</select>
+      ${placeMenu("s-world", hasPortal ? [...worlds, "portal"] : worlds)}
       <select id="s-kind"><option value="">All types</option><option value="climb">Climbs</option><option value="descent">Descents</option><option value="sprint">Sprints</option></select>
       <input id="s-text" type="search" placeholder="Search segments" size="22">
       ${placeBoxHtml("s")}
@@ -924,7 +943,6 @@ function segmentsPage() {
     <div class="scroll"><table><thead><tr><th>Segment</th><th></th><th class="num">Distance</th><th class="num">Grade</th>
       <th class="num">Efforts</th><th class="num">Best</th><th class="num">Last ridden</th></tr></thead><tbody id="s-rows"></tbody></table></div>`;
   const saved = JSON.parse(sessionStorage.getItem("segFilter") || "{}");
-  if (saved.world && (worlds.includes(saved.world) || saved.world === "portal")) document.getElementById("s-world").value = saved.world;
   if (saved.kind) document.getElementById("s-kind").value = saved.kind;
   if (saved.text) document.getElementById("s-text").value = saved.text;
   const pts = q("SELECT start_lat la, start_lon lo, end_lat la2, end_lon lo2 FROM segments WHERE world = 'outdoor'");
@@ -945,29 +963,29 @@ function segmentsPage() {
     count: (p, r) => p.kind === "road" ? outdoorSegs.filter(x => onRoad(p, x)).length : pts.filter(x => awayFrom(p, x.la, x.lo, x.la2, x.lo2) <= r).length });
   const render = () => {
     const near = picker.places;
-    const world = near.length ? "outdoor" : document.getElementById("s-world").value, kind = document.getElementById("s-kind").value,
+    const picked = placePicked("s-world"), world = near.length ? "outdoor" : picked, kind = document.getElementById("s-kind").value,
       text = document.getElementById("s-text").value.trim(), radius = picker.radius();
-    sessionStorage.setItem("segFilter", JSON.stringify({ world: document.getElementById("s-world").value, kind, text, near, radius }));
-    document.getElementById("s-near-box").hidden = world !== "outdoor";
+    sessionStorage.setItem("segFilter", JSON.stringify({ kind, text, near, radius }));
+    document.getElementById("s-near-box").hidden = world !== "outdoor" && !(world === "" && worlds.includes("outdoor"));
 
     // A search looks through every world; the world menu applies when the box is empty.
     document.getElementById("s-world").disabled = !!text || near.length > 0;
     const where = [], p = [];
     if (text) { where.push("s.name LIKE ?"); p.push(`%${text}%`); }
     else if (world === "portal") where.push("s.name LIKE '%Climb Portal%'");
-    else { where.push("s.world = ? AND s.name NOT LIKE '%Climb Portal%'"); p.push(world); }   // portal climbs live under Climb Portal
+    else if (world) { where.push("s.world = ? AND s.name NOT LIKE '%Climb Portal%'"); p.push(world); }   // portal climbs live under Climb Portal
     if (kind) { where.push("(s.kind = ? OR s.kind = 'custom')"); p.push(kind); }
-    let rows = q(`SELECT s.*, min(e.elapsed_s) best, max(a.start_ts) last FROM segments s
-        JOIN segment_efforts e ON e.segment_id = s.id JOIN activities a ON a.id = e.activity_id
+    if (!where.length) where.push("1");
+    let rows = q(`SELECT s.*, count(*) efforts, min(e.elapsed_s) best, max(a.start_ts) last FROM segments s ${shown}
         WHERE ${where.join(" AND ")} GROUP BY s.id
-        ORDER BY s.origin = 'named' DESC, s.effort_count DESC, s.id`, p)
+        ORDER BY s.origin = 'named' DESC, efforts DESC, s.id`, p)
       .map(s => near.length ? Object.assign(s, { away: Math.min(...near.map(p => awayFrom(p, s.start_lat, s.start_lon, s.end_lat, s.end_lon, s))) }) : s)
       .filter(s => !near.length || s.away <= radius * (imperial ? 1.609344 : 1));
     if (near.length) rows.sort((a, b) => a.away - b.away);
     document.getElementById("s-count").textContent = `${rows.length.toLocaleString()} segment${rows.length === 1 ? "" : "s"}`;
-    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}${(text || world === "portal") && !s.name.includes("Climb Portal") ? ` <span class="muted">· ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}</span>` : ""}${near.length && !(s.away === 0 && near.some(p => p.kind === "road")) ? ` <span class="muted">· ${(s.away / (imperial ? 1.609344 : 1)).toFixed(1)} ${imperial ? "mi" : "km"} away</span>` : ""}</td>
+    document.getElementById("s-rows").innerHTML = rows.map(s => `<tr data-id="${s.id}"><td class="title">${esc(s.name)}${(text || world === "portal" || !world) && !s.name.includes("Climb Portal") ? ` <span class="muted">· ${esc(placeLabel(s.world))}</span>` : ""}${near.length && !(s.away === 0 && near.some(p => p.kind === "road")) ? ` <span class="muted">· ${(s.away / (imperial ? 1.609344 : 1)).toFixed(1)} ${imperial ? "mi" : "km"} away</span>` : ""}</td>
       <td><span class="badge ${s.kind}">${s.kind}</span></td><td class="num">${fmt.dist(s.distance_m)} ${fmt.distU()}</td>
-      <td class="num">${s.avg_grade == null ? "–" : s.avg_grade.toFixed(1) + "%"}</td><td class="num">${s.effort_count}</td>
+      <td class="num">${s.avg_grade == null ? "–" : s.avg_grade.toFixed(1) + "%"}</td><td class="num">${s.efforts}</td>
       <td class="num">${fmt.dur(s.best)}</td><td class="num">${fmt.date(s.last)}</td></tr>`).join("");
   };
   document.getElementById("s-world").oninput = render;
@@ -980,8 +998,10 @@ function segmentsPage() {
 function segmentPage(id) {
   const s = q1("SELECT * FROM segments WHERE id = ?", [id]);
   if (!s) { app.innerHTML = "<p>Segment not found. Segment numbers change when segments are rebuilt.</p>"; return; }
+  // Efforts from the kinds of ride ticked at the top, ranked among themselves.
   const efforts = q(`SELECT e.*, a.start_ts, a.title FROM segment_efforts e JOIN activities a ON a.id = e.activity_id
-                     WHERE e.segment_id = ? ORDER BY a.start_ts DESC`, [id]);
+                     WHERE e.segment_id = ? AND ${catSql("a.")} ORDER BY a.start_ts DESC`, [id]);
+  [...efforts].sort((x, y) => x.elapsed_s - y.elapsed_s).forEach((e, i) => { e.rank = i + 1; });
   const best = efforts.reduce((b, e) => e.elapsed_s < b.elapsed_s ? e : b, efforts[0]);
   // Longer segments this one sits inside, and shorter ones inside it (same kind, ridden together).
   const family = sql => q(`SELECT s.id, s.name, s.distance_m, s.avg_grade, avg(b.start_t - a.start_t) pos FROM segment_efforts a
@@ -992,7 +1012,7 @@ function segmentPage(id) {
   const segLink = x => `<a href="#/segment/${x.id}">${esc(x.name)}</a> <span class="muted">${fmt.dist(x.distance_m)} ${fmt.distU()}${x.avg_grade == null ? "" : " · " + x.avg_grade.toFixed(1) + "%"}</span>`;
   app.innerHTML = `
     <h1>${esc(s.name)}</h1>
-    <div class="sub"><span class="badge ${s.kind}">${s.kind}</span> ${s.world === "outdoor" ? "Outdoor" : "Zwift " + esc(s.world.replace(/-/g, " "))}
+    <div class="sub"><span class="badge ${s.kind}">${s.kind}</span> ${esc(s.world === "outdoor" ? "Outdoor" : "Zwift · " + s.world.replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase()))}
       · ${s.origin === "named" ? "named segment" : "found automatically"}</div>
     <div class="stats">
       <div class="stat"><b>${fmt.dist(s.distance_m)} ${fmt.distU()}</b><span>Distance</span></div>
