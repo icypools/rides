@@ -373,6 +373,206 @@ def default_title(start_ts, indoor, world):
     return f"{part} ride"
 
 
+# ---------------------------------------------------------------- Climb Portal rides
+
+# Zwift doesn't always pass a Climb Portal ride's name on to Garmin: some arrive as just
+# "Virtual Cycling". Those are named from the climb itself. Every portal climb is the real climb's
+# elevation profile, so the ride's climb is matched, shape and height, against each climb on Zwift
+# Insider's list of portal climbs, using the profile of the climb's segment (from the
+# VeloViewer chart on its Zwift Insider page). The list is cached with your data and fetched again
+# when a ride's climb isn't on it.
+PORTAL_LIST = APP_DIR / "portal-climbs.json"
+PORTAL_LIST_URL = "https://zwiftinsider.com/climb-portal-list/"
+GENERIC_ZWIFT_TITLES = re.compile(r"^(Virtual (Cycling|Ride)|Zwift ride( in .*)?|Climb Portal ride( in .*)?)$", re.I)
+
+
+def _get(url):
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    return urllib.request.urlopen(req, timeout=20).read().decode("utf-8", "ignore")
+
+
+def _unpolyline(enc):
+    """VeloViewer's arrays: Google-polyline-style deltas, one number at a time."""
+    out, v, i = [], 0, 0
+    while i < len(enc):
+        shift = r = 0
+        while True:
+            b = ord(enc[i]) - 63
+            i += 1
+            r |= (b & 0x1F) << shift
+            shift += 5
+            if b < 0x20:
+                break
+        v += ~(r >> 1) if r & 1 else r >> 1
+        out.append(v)
+    return out
+
+
+def _segment_profile(seg_id):
+    """[[metres, metres up], ...] every ~100 m along a segment, from its VeloViewer chart."""
+    page = _get(f"https://veloviewer.com/segments/{seg_id}/embed")
+    e, d = (re.search(k + r'":"(.*?)"', page) for k in ("elevationArr", "distanceArr"))
+    if not (e and d):
+        return None
+    e, d = (_unpolyline(json.loads(f'"{m[1]}"')) for m in (e, d))   # decimetres
+    prof, last = [], -1e9
+    for di, ei in zip(d, e):
+        if di / 10 - last >= 100 or di == d[-1]:
+            prof.append([round(di / 10), round((ei - e[0]) / 10, 1)])
+            last = di / 10
+    return prof
+
+
+def portal_list(refresh=False):
+    """[{"name", "km", "m", "profile"}] of every Climb Portal climb."""
+    import html
+    import time
+    cached = json.loads(PORTAL_LIST.read_text()) if PORTAL_LIST.exists() else []
+    if cached and (not refresh or time.time() - PORTAL_LIST.stat().st_mtime < 86400):   # at most daily
+        return cached
+    try:
+        page = _get(PORTAL_LIST_URL)
+    except OSError as e:
+        print(f"portal climbs: couldn't fetch the list ({e})", file=sys.stderr)
+        return cached
+    have = {c["name"]: c for c in cached if c.get("profile")}
+    climbs = []
+    for row in re.findall(r"<tr[^>]*>(.*?)</tr>", page, re.S):
+        cells = [html.unescape(re.sub(r"<[^>]+>", "", c)).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)]
+        link = re.search(r'href="(https://zwiftinsider\.com/portal/[^"]+)"', row)
+        km = len(cells) >= 3 and re.match(r"([\d.]+)\s*km", cells[1])
+        m = len(cells) >= 3 and re.match(r"([\d,]+)\s*m", cells[2])
+        if not (km and m):
+            continue
+        c = dict(name=cells[0], km=float(km[1]), m=float(m[1].replace(",", "")), profile=None)
+        if c["name"] in have:
+            c["profile"] = have[c["name"]]["profile"]
+        elif link:
+            try:   # the climb's own segment: the one whose length is closest to the climb's
+                ids = dict.fromkeys(re.findall(r"veloviewer\.com/segments/(\d+)/embed", _get(link[1])))
+                profs = [p for p in map(_segment_profile, ids) if p]
+                if profs:
+                    c["profile"] = min(profs, key=lambda p: abs(p[-1][0] / 1000 - c["km"]))
+            except OSError as e:
+                print(f"portal climbs: no profile for {c['name']} ({e})", file=sys.stderr)
+        climbs.append(c)
+    if climbs:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        PORTAL_LIST.write_text(json.dumps(climbs, ensure_ascii=False))
+    return climbs or cached
+
+
+def climb_profile(dist, alt):
+    """The ride's climb, from its lowest point up to its highest point: (metres below the top at
+    each record, height relative to the top, height gained), counted from the top down. None if
+    there's no climb."""
+    import numpy as np
+    pts = [(d, a) for d, a in zip(dist, alt) if d is not None and a is not None]
+    if len(pts) < 50:
+        return None
+    d, a = np.array([p[0] for p in pts]), np.array([p[1] for p in pts])
+    i1 = int(np.argmax(a))
+    i0 = int(np.argmin(a[:i1 + 1]))
+    if a[i1] - a[i0] < 50:
+        return None
+    return (d[i1] - d[i0:i1 + 1])[::-1], (a[i0:i1 + 1] - a[i1])[::-1], float(a[i1] - a[i0])
+
+
+def profile_gap(p, q):
+    """How different two climbs' shapes are: RMS height gap over the top part both share, with q
+    scaled to p's height, as a share of p's height. About 0.01 for the same climb."""
+    import numpy as np
+    (x1, y1, g1), (x2, y2, g2) = p, q
+    grid = np.arange(0, 0.95 * min(x1.max(), x2.max()), 100)
+    if len(grid) < 5:
+        return 1.0
+    return float(np.sqrt(np.mean((np.interp(grid, x1, y1) - np.interp(grid, x2, y2) * g1 / g2) ** 2)) / g1)
+
+
+def match_portal(prof, climbs):
+    """(climb name, elevation %) for the Climb Portal climb a ride went up, else None: the climb
+    whose shape is closest, if it's close (gap under 0.05; the same climb is usually under 0.01)
+    and no other climb on the list comes near it."""
+    import numpy as np
+    below, _, gain = prof
+    fits = []
+    for c in climbs:
+        if not c.get("profile"):
+            continue
+        x = np.array([p[0] for p in c["profile"]], float)
+        y = np.array([p[1] for p in c["profile"]], float)
+        top = int(np.argmax(y))
+        ref = ((x[top] - x[:top + 1])[::-1], (y[:top + 1] - y[top])[::-1], float(y[top] - y[:top + 1].min()))
+        km_ride, km_ref = below.max() / 1000, ref[0].max() / 1000
+        if not 0.95 * km_ref <= km_ride <= km_ref + 1.5:   # plus the road from the portal to the foot
+            continue
+        fits.append((profile_gap(prof, ref), c["name"], 25 * round(4 * gain / ref[2])))   # height: 25% steps
+    fits.sort()
+    if not fits or fits[0][0] > 0.05 or fits[0][2] <= 0 or (len(fits) > 1 and fits[1][0] < 2 * fits[0][0]):
+        return None
+    return fits[0][1], fits[0][2]
+
+
+def portal_title(name, pct, world):
+    import unicodedata
+    name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()   # as Zwift writes it
+    return f"Climb Portal: {name} at {pct}% Elevation in {world.replace('-', ' ').title()}"
+
+
+def name_portal_rides(con):
+    """Give Zwift rides that came in with a generic title their Climb Portal name. Returns how many."""
+    # Every portal ride starts at the world's portal: where your named portal rides started.
+    portals = con.execute("SELECT DISTINCT world, round(start_lat, 3), round(start_lon, 3) FROM activities "
+                          "WHERE title LIKE 'Climb Portal:%' AND start_lat IS NOT NULL").fetchall()
+    rides = [(aid, title, world) for aid, title, world, lat, lon in con.execute(
+        "SELECT id, title, world, start_lat, start_lon FROM activities WHERE source = 'zwift' AND start_lat IS NOT NULL")
+        if GENERIC_ZWIFT_TITLES.match(title or "")
+        and any(w == world and segments.dist_m(lat, lon, plat, plon) < 400 for w, plat, plon in portals)]
+    if not rides:
+        return 0
+    def profile(aid):
+        rec = con.execute("SELECT dist, alt FROM records_v WHERE activity_id = ? ORDER BY t", (aid,)).fetchall()
+        return climb_profile([r[0] for r in rec], [r[1] for r in rec])
+    named, new_titles = 0, {}
+    for refresh in (False, True):    # a climb not on the cached list: fetch the list again, once
+        climbs = portal_list(refresh)
+        left = []
+        for aid, title, world in rides:
+            prof = profile(aid)
+            m = prof and match_portal(prof, climbs)
+            if not m:
+                left.append((aid, title, world))
+                continue
+            t = portal_title(*m, world)
+            if t == title:
+                continue
+            con.execute("UPDATE activities SET title = ? WHERE id = ?", (t, aid))
+            for (path,) in con.execute("SELECT path FROM files WHERE activity_id = ? AND status = 'imported'", (aid,)):
+                new_titles[Path(path).name] = t
+            print(f"named ride {aid}: {t}")
+            named += 1
+        rides = left
+        if not rides:
+            break
+    for aid, title, world in rides:   # started at the portal, but its climb isn't one we can name
+        rec = con.execute("SELECT dist, alt FROM records_v WHERE activity_id = ? AND dist IS NOT NULL "
+                          "AND alt IS NOT NULL ORDER BY t", (aid,)).fetchall()
+        top = max(range(len(rec)), key=lambda i: rec[i][1]) if rec else 0
+        foot = min(range(top + 1), key=lambda i: rec[i][1]) if rec else 0
+        if not rec or rec[top][1] - rec[foot][1] < 100 or rec[foot][0] > 1500:
+            continue    # no big climb straight from the portal: some other ride
+        t = f"Climb Portal ride in {world.replace('-', ' ').title()}"
+        if t != title:
+            con.execute("UPDATE activities SET title = ? WHERE id = ?", (t, aid))
+            for (path,) in con.execute("SELECT path FROM files WHERE activity_id = ? AND status = 'imported'", (aid,)):
+                new_titles[Path(path).name] = t
+    con.commit()
+    if new_titles:
+        save_titles(new_titles)    # so a re-import keeps the name
+    return named
+
+
 # ---------------------------------------------------------------- import
 
 PLACES = APP_DIR / "places.json"   # cached road/town names for segment endpoints
@@ -909,6 +1109,7 @@ def import_paths(paths):
     con.commit()
     print("summary:", ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no .fit files found")
     if counts.get("imported"):
+        name_portal_rides(con)
         rebuild_segments(con)
     con.close()
     if counts.get("imported"):
