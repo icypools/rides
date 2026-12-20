@@ -400,7 +400,10 @@ function hoverDot(ll, color) {
 // OpenStreetMap in grey: ride.py greys each tile once and keeps it on disk, so the map is plain
 // pictures (the grey is in the picture itself, so screenshots keep it too).
 function greyTiles() {
-  return L.tileLayer("/tiles/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
+  const layer = L.tileLayer("/tiles/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
+  // An app server from before this change has no /tiles: show OpenStreetMap's own (colour) tiles until it's restarted.
+  fetch("/tiles/0/0/0.png", { method: "HEAD" }).then(r => { if (r.status === 404) layer.setUrl("https://tile.openstreetmap.org/{z}/{x}/{y}.png"); }).catch(() => {});
+  return layer;
 }
 
 const SEG_BLUE = "#1c4fd8";   // a segment or range picked inside a ride; the main line (ride or segment) is orange on every map
