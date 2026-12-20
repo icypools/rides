@@ -1421,6 +1421,13 @@ def cmd_open(args, window=False):
         server.shutdown()
 
     threading.Thread(target=watchdog, daemon=True).start()
+
+    def on_term(*_):   # stopped from outside: take the Plan page's router down too
+        import router
+        router.stop()
+        os._exit(0)
+    import signal
+    signal.signal(signal.SIGTERM, on_term)
     try:
         import router
         router.tidy()   # map data for the Plan page that hasn't been used in a while
