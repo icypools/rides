@@ -1295,14 +1295,22 @@ async function brouterLeg(a, b, profile) {
 
 function planPage() {
   const saved = JSON.parse(localStorage.getItem("plan") || "{}");
-  const plan = { points: saved.points || [], profile: saved.profile || "trekking" };
+  const plan = { points: saved.points || [], profile: saved.profile || "trekking", name: saved.name || "", saved: saved.saved || "" };
   app.innerHTML = `
     <h1>Plan a ride</h1>
     <div class="sub">Click the map to add points; the route between them follows bike paths and quiet roads. Drag a point to move it, click it to remove it.</div>
     <div class="toolbar">
       <select id="pl-profile">${PLAN_PROFILES.map(([v, l]) => `<option value="${v}" ${v === plan.profile ? "selected" : ""}>${l}</option>`).join("")}</select>
-      <button id="pl-undo">Undo last point</button> <button id="pl-back">Back to start</button> <button id="pl-clear">Clear</button>
+      <button id="pl-undo">Undo last point</button> <button id="pl-back">Back to start</button> <button id="pl-clear">New route</button>
       <span class="count" id="pl-stats"></span>
+    </div>
+    <div class="toolbar">
+      <input id="pl-name" placeholder="Route name" size="26" value="${esc(plan.name)}">
+      <button id="pl-save">Save</button>
+      <select id="pl-open"><option value="">Saved routes…</option></select>
+      <button id="pl-reveal" title="Show the route's .gpx file in Finder, to import into Garmin Connect as a course">Show GPX in Finder</button>
+      <button id="pl-delete">Delete</button>
+      <span class="muted" id="pl-msg"></span>
     </div>
     <div id="map" class="map plan-map"></div>
     <div class="panel plan-profile">
@@ -1319,8 +1327,8 @@ function planPage() {
   else map.setView([40.7, -74], 10);
 
   const lineLayer = L.layerGroup().addTo(map), pinLayer = L.layerGroup().addTo(map);
-  let chart = null, dot = null, profilePts = [], run = 0;
-  const save = () => localStorage.setItem("plan", JSON.stringify(plan));
+  let chart = null, dot = null, profilePts = [], run = 0, routed = null;
+  const save = () => localStorage.setItem("plan", JSON.stringify(plan));   // the route you're working on, between visits
   const pin = (p, i) => {
     const last = i === plan.points.length - 1, cls = i === 0 ? "start" : last ? "end" : "via";
     const m = L.marker([p.lat, p.lon], { draggable: true, title: "Drag to move, click to remove",
@@ -1336,6 +1344,7 @@ function planPage() {
     plan.points.forEach((p, i) => pin(p, i).addTo(pinLayer));
     const stats = document.getElementById("pl-stats"), readout = document.getElementById("pl-readout");
     if (plan.points.length < 2) {
+      routed = null;
       lineLayer.clearLayers(); if (chart) { chart.destroy(); chart = null; }
       stats.textContent = ""; document.getElementById("pl-surfaces").innerHTML = "";
       readout.textContent = plan.points.length ? "Click the map again to add the next point." : "Click the map to start your route.";
@@ -1358,6 +1367,7 @@ function planPage() {
       pts.push(p); ele.push(l.ele[k]); surf.push(k === 0 ? l.surf[1] : l.surf[k]);
     });
     const total = dist[dist.length - 1], climb = legs.reduce((a, l) => a + l.climb, 0);
+    routed = { pts, ele, total, climb };
     const bySurf = { paved: 0, unpaved: 0, unknown: 0 };
     for (let k = 1; k < pts.length; k++) bySurf[surf[k]] += dist[k] - dist[k - 1];
     lineLayer.clearLayers();
@@ -1406,6 +1416,70 @@ function planPage() {
   document.getElementById("pl-profile").oninput = e => { plan.profile = e.target.value; update(); };
   document.getElementById("pl-undo").onclick = () => { plan.points.pop(); update(); };
   document.getElementById("pl-back").onclick = () => { if (plan.points.length > 1) { plan.points.push({ ...plan.points[0] }); update(); } };
-  document.getElementById("pl-clear").onclick = () => { plan.points = []; update(); };
+  document.getElementById("pl-clear").onclick = () => {
+    plan.points = []; plan.name = plan.saved = ""; document.getElementById("pl-name").value = ""; update(); buttons();
+  };
+
+  // Saved routes: a .gpx per route in ~/Documents/Rides/Routes, kept by the app's server.
+  const msg = t => { document.getElementById("pl-msg").textContent = t; };
+  const api = (path, body) => fetch(path, body ? { method: "POST", body: JSON.stringify(body) } : {}).then(r => r.json());
+  const buttons = () => {
+    document.getElementById("pl-reveal").disabled = document.getElementById("pl-delete").disabled = !plan.saved;
+  };
+  const refreshList = async () => {
+    const list = await api("/api/routes").catch(() => []);
+    const sel = document.getElementById("pl-open");
+    sel.innerHTML = `<option value="">${list.length ? "Saved routes…" : "No saved routes yet"}</option>` + list.map(r =>
+      `<option value="${esc(r.name)}">${esc(r.name)}${r.distance_m ? ` · ${fmt.dist(r.distance_m)} ${fmt.distU()}` : ""}</option>`).join("");
+  };
+  const xmlEsc = t => String(t).replace(/[<>&"]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
+  const gpx = name => `<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="Rides" xmlns="http://www.topografix.com/GPX/1/1" xmlns:ridelog="https://github.com/ridelog">
+<metadata><name>${xmlEsc(name)}</name><extensions><ridelog:distance>${routed.total.toFixed(0)}</ridelog:distance><ridelog:plan>${xmlEsc(JSON.stringify({ points: plan.points, profile: plan.profile }))}</ridelog:plan></extensions></metadata>
+<trk><name>${xmlEsc(name)}</name><trkseg>
+${routed.pts.map((p, k) => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}">${routed.ele[k] != null ? `<ele>${(+routed.ele[k]).toFixed(1)}</ele>` : ""}</trkpt>`).join("\n")}
+</trkseg></trk>
+</gpx>
+`;
+  document.getElementById("pl-name").oninput = e => { plan.name = e.target.value; save(); };
+  document.getElementById("pl-save").onclick = async () => {
+    const name = document.getElementById("pl-name").value.trim();
+    if (!name) { msg("Give the route a name first."); document.getElementById("pl-name").focus(); return; }
+    if (!routed) { msg("Add at least two points first."); return; }
+    const res = await api("/api/route/save", { name, old: plan.saved, gpx: gpx(name) }).catch(e => ({ error: e.message }));
+    if (!res.ok) { msg(res.error && /404|JSON/.test(res.error) ? "Quit and reopen Rides to turn on saving routes." : "Couldn't save: " + (res.error || "unknown error")); return; }
+    plan.name = plan.saved = name; save(); buttons();
+    msg(`Saved to Documents › Rides › Routes.`);
+    refreshList();
+  };
+  document.getElementById("pl-open").oninput = async e => {
+    const name = e.target.value;
+    if (!name) return;
+    const res = await api("/api/route?name=" + encodeURIComponent(name));
+    const m = /<ridelog:plan>([\s\S]*?)<\/ridelog:plan>/.exec(res.gpx || "");
+    if (!m) { msg(res.error || "That file wasn't made here, so it can't be edited."); return; }
+    const p = JSON.parse(new DOMParser().parseFromString(`<x>${m[1]}</x>`, "text/xml").documentElement.textContent);
+    Object.assign(plan, { points: p.points, profile: p.profile || "trekking", name, saved: name });
+    document.getElementById("pl-name").value = name;
+    document.getElementById("pl-profile").value = plan.profile;
+    e.target.value = "";
+    if (plan.points.length) map.fitBounds(L.latLngBounds(plan.points.map(q => [q.lat, q.lon])), { padding: [40, 40], maxZoom: 14 });
+    msg(""); buttons(); update();
+  };
+  document.getElementById("pl-reveal").onclick = () => api("/api/route/reveal", { name: plan.saved });
+  let armed = null;
+  document.getElementById("pl-delete").onclick = async e => {
+    const btn = e.currentTarget;
+    if (!armed) {   // a second click within a few seconds deletes (the app has no pop-up dialogs)
+      btn.textContent = "Click again to delete"; btn.classList.add("danger");
+      armed = setTimeout(() => { armed = null; btn.textContent = "Delete"; btn.classList.remove("danger"); }, 4000);
+      return;
+    }
+    clearTimeout(armed); armed = null; btn.textContent = "Delete"; btn.classList.remove("danger");
+    await api("/api/route/delete", { name: plan.saved });
+    msg(`Deleted "${plan.saved}". The route is still on the map until you start a new one.`);
+    plan.saved = ""; save(); buttons(); refreshList();
+  };
+  buttons(); refreshList();
   update();
 }

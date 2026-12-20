@@ -33,7 +33,7 @@ FIT_DIR = Path(os.environ.get("RIDELOG_FIT_DIR", "~/Documents/Rides")).expanduse
 APP_DIR = Path("~/Library/Application Support/Ridelog").expanduser()
 DB_PATH = APP_DIR / "rides.sqlite"
 TITLES = APP_DIR / "titles.json"    # ride titles (not stored in .fit files), by file name
-PORT = 8765
+PORT = int(os.environ.get("RIDELOG_PORT", 8765))
 
 SEMI = 180.0 / 2**31
 POWER_DURATIONS = [1, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600]
@@ -371,6 +371,31 @@ def default_title(start_ts, indoor, world):
     hour = dt.datetime.fromtimestamp(start_ts).hour
     part = "Morning" if hour < 12 else "Afternoon" if hour < 17 else "Evening" if hour < 21 else "Night"
     return f"{part} ride"
+
+
+# ---------------------------------------------------------------- planned routes
+
+# Routes made on the Plan page: one .gpx per route in ~/Documents/Rides/Routes (backed up by
+# iCloud, and ready to import into Garmin Connect as a course). The planner's own points and
+# settings ride along inside the file, so a route opens back up for editing.
+ROUTES_DIR = FIT_DIR / "Routes"
+
+
+def route_path(name):
+    name = re.sub(r"[/\\:\x00-\x1f]", "-", (name or "").strip())[:80].strip(". ")
+    if not name:
+        raise ValueError("Give the route a name.")
+    return ROUTES_DIR / f"{name}.gpx"
+
+
+def list_routes():
+    if not ROUTES_DIR.exists():
+        return []
+    out = []
+    for p in sorted(ROUTES_DIR.glob("*.gpx"), key=lambda p: -p.stat().st_mtime):
+        m = re.search(r"<ridelog:distance>([\d.]+)<", p.read_text(errors="ignore"))
+        out.append({"name": p.stem, "distance_m": float(m[1]) if m else None, "modified": p.stat().st_mtime})
+    return out
 
 
 # ---------------------------------------------------------------- Climb Portal rides
@@ -1240,6 +1265,15 @@ def cmd_open(args, window=False):
                     return self.reply(200, find_place(qs.get("q", [""])[0], qs.get("lat", [None])[0], qs.get("lon", [None])[0]))
                 except Exception as e:
                     return self.reply(200, {"error": f"Couldn't look that place up ({e})."})
+            if self.path.startswith("/api/routes"):   # saved planned routes
+                return self.reply(200, list_routes())
+            if self.path.startswith("/api/route?"):
+                import urllib.parse
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                try:
+                    return self.reply(200, {"gpx": route_path(qs.get("name", [""])[0]).read_text()})
+                except (OSError, ValueError) as e:
+                    return self.reply(200, {"error": f"Couldn't open that route ({e})."})
             return super().do_GET()
 
         def do_POST(self):
@@ -1270,6 +1304,25 @@ def cmd_open(args, window=False):
                                                 "key_page": garmin.KEY_PAGE})
                     except Exception as e:
                         return self.reply(200, {"added": 0, "error": f"Sync failed: {e}"})
+            if self.path.startswith("/api/route"):   # save, delete or show a planned route
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                try:
+                    path = route_path(body.get("name"))
+                    if self.path.startswith("/api/route/save"):
+                        ROUTES_DIR.mkdir(parents=True, exist_ok=True)
+                        if body.get("old") and body["old"] != body["name"]:
+                            route_path(body["old"]).unlink(missing_ok=True)   # renamed
+                        path.write_text(body["gpx"])
+                        return self.reply(200, {"ok": True, "path": str(path)})
+                    if self.path.startswith("/api/route/delete"):
+                        path.unlink(missing_ok=True)
+                        return self.reply(200, {"ok": True})
+                    if self.path.startswith("/api/route/reveal"):
+                        subprocess.run(["open", "-R", str(path)])
+                        return self.reply(200, {"ok": True})
+                except (OSError, ValueError, KeyError) as e:
+                    return self.reply(200, {"ok": False, "error": str(e)})
             if self.path.startswith("/api/key"):   # a new Garmin key pasted into the app
                 import garmin
                 n = int(self.headers.get("Content-Length") or 0)

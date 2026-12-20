@@ -131,3 +131,4 @@ td.title.nested::before { content: "↳"; position: absolute; left: 10px; color:
   font: 600 11px/1 system-ui; color: var(--text); box-shadow: 0 1px 3px rgba(0,0,0,.3); cursor: grab; }
 .plan-pin.start span { background: #1f8a3b; border-color: #fff; color: #fff; }
 .plan-pin.end span { background: var(--text); border-color: #fff; color: var(--bg); }
+button.danger { color: #fff; background: #c0392b; border-color: #c0392b; }
