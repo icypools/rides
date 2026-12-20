@@ -1313,6 +1313,25 @@ def cmd_open(args, window=False):
                 self.send_header("Cache-Control", "max-age=2592000")
                 self.end_headers()
                 return self.wfile.write(data)
+            if self.path.startswith("/api/brouter?"):   # the Plan page's routes, from the router on this Mac
+                import urllib.parse
+                import router
+                query = urllib.parse.urlparse(self.path).query
+                qs = urllib.parse.parse_qs(query)
+                try:
+                    pts = [tuple(map(float, p.split(","))) for p in qs["lonlats"][0].split("|")]
+                    text = router.route(query, pts)
+                except Exception as e:
+                    print("router:", e)
+                    text = None
+                if text and text.startswith("{"):
+                    data = text.encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    return self.wfile.write(data)
+                return self.reply(200, {"fallback": True, "status": router.status()})
             if self.path.startswith("/api/routes"):   # saved planned routes
                 return self.reply(200, list_routes())
             if self.path.startswith("/api/route?"):
@@ -1397,9 +1416,16 @@ def cmd_open(args, window=False):
             elif time.time() - state["seen"] > timeout and not sync_lock.locked():
                 break
         print("app closed; stopping")
+        import router
+        router.stop()
         server.shutdown()
 
     threading.Thread(target=watchdog, daemon=True).start()
+    try:
+        import router
+        router.tidy()   # map data for the Plan page that hasn't been used in a while
+    except Exception as e:
+        print("router tidy:", e)
     print(f"ridelog at {url}")
     if not window:
         subprocess.run(["open", url])

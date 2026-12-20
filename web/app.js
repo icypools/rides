@@ -1246,9 +1246,14 @@ const legCache = {};
 async function brouterLeg(a, b, profile) {
   const key = [a.lat, a.lon, b.lat, b.lon, profile].map(v => typeof v === "number" ? v.toFixed(6) : v).join(",");
   if (legCache[key]) return legCache[key];
-  const url = `https://brouter.de/brouter?lonlats=${a.lon.toFixed(6)},${a.lat.toFixed(6)}%7C${b.lon.toFixed(6)},${b.lat.toFixed(6)}`
+  const params = `lonlats=${a.lon.toFixed(6)},${a.lat.toFixed(6)}%7C${b.lon.toFixed(6)},${b.lat.toFixed(6)}`
     + `&profile=${profile}&alternativeidx=0&format=geojson`;
-  let text = "";
+  // The router on this Mac first; brouter.de while it's being set up or fetching this area's map data.
+  let text = await fetch("/api/brouter?" + params).then(r => r.text()).catch(() => "");
+  if (text.startsWith("{") && !text.includes('"fallback"')) return legCache[key] = parseLeg(text);
+  try { planStatus(JSON.parse(text).status || ""); } catch { planStatus(""); }
+  const url = "https://brouter.de/brouter?" + params;
+  text = "";
   for (let attempt = 0; attempt < 4; attempt++) {   // the public server sometimes turns a request away when busy
     if (attempt) await new Promise(res => setTimeout(res, 700 * attempt));
     const res = await fetch(url).catch(() => null);
@@ -1256,6 +1261,10 @@ async function brouterLeg(a, b, profile) {
     if (res?.ok && text.startsWith("{")) break;
   }
   if (!text.startsWith("{")) throw new Error(text.trim() || "the routing server didn't answer");
+  return legCache[key] = parseLeg(text);
+}
+let planStatus = () => {};   // the Plan page shows what the local router is doing (setting up, downloading)
+function parseLeg(text) {
   const f = JSON.parse(text).features[0], coords = f.geometry.coordinates;
   const pts = coords.map(c => [c[1], c[0]]), ele = coords.map(c => c[2] ?? null);
   // Each message row is a stretch of one way, ending at its point: give every step of the line the
@@ -1271,7 +1280,7 @@ async function brouterLeg(a, b, profile) {
     for (; i <= j; i++) surf[i] = sf;
   }
   for (; i < pts.length; i++) surf[i] = surf[i - 1];
-  return legCache[key] = { pts, ele, surf, climb: +f.properties["filtered ascend"] || 0 };
+  return { pts, ele, surf, climb: +f.properties["filtered ascend"] || 0 };
 }
 
 function planPage() {
@@ -1283,6 +1292,7 @@ function planPage() {
     <div class="toolbar">
       <select id="pl-profile">${PLAN_PROFILES.map(([v, l]) => `<option value="${v}" ${v === plan.profile ? "selected" : ""}>${l}</option>`).join("")}</select>
       <button id="pl-undo">Undo last point</button> <button id="pl-back">Back to start</button> <button id="pl-clear">New route</button>
+      <span class="muted" id="pl-router"></span>
       <span class="count" id="pl-stats"></span>
     </div>
     <div class="toolbar">
@@ -1418,6 +1428,7 @@ function planPage() {
 
   // Saved routes: a .gpx per route in ~/Documents/Rides/Routes, kept by the app's server.
   const msg = t => { document.getElementById("pl-msg").textContent = t; };
+  planStatus = t => { const el = document.getElementById("pl-router"); if (el) el.textContent = t ? t + " Using brouter.de meanwhile." : ""; };
   const api = (path, body) => fetch(path, body ? { method: "POST", body: JSON.stringify(body) } : {}).then(r => r.json());
   const buttons = () => {
     document.getElementById("pl-reveal").disabled = document.getElementById("pl-delete").disabled = !plan.saved;
