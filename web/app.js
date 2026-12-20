@@ -63,6 +63,48 @@ function placeMenu(id, places) {
     `<option value="${esc(w)}" ${w === cur ? "selected" : ""}>${esc(placeLabel(w))}</option>`).join("")}</select>`;
 }
 const placePicked = id => document.getElementById(id).value;
+// Menus: the app's drop-downs open as a list below the control. (A native menu on the Mac opens
+// over the control with the current choice under the mouse, and gets cut off at the window's top.)
+// Each <select> stays in the page, hidden, and keeps its value and events, so code uses it as before.
+function menuFor(sel) {
+  if (sel.dataset.menu) return;
+  sel.dataset.menu = "1";
+  const wrap = document.createElement("span"), btn = document.createElement("button");
+  wrap.className = "menu-wrap"; btn.type = "button"; btn.className = "menu-btn";
+  if (sel.title) btn.title = sel.title;
+  sel.replaceWith(wrap); wrap.append(btn, sel);
+  const sync = () => { btn.textContent = sel.selectedOptions[0]?.textContent ?? ""; btn.disabled = sel.disabled; };
+  let list = null;
+  const close = () => { list?.remove(); list = null; document.removeEventListener("mousedown", outside, true); };
+  const outside = e => { if (!wrap.contains(e.target)) close(); };
+  btn.onclick = () => {
+    if (list) return close();
+    list = document.createElement("div");
+    list.className = "dropdown menu-list";
+    list.innerHTML = [...sel.options].map((o, i) => `<div class="opt${o.selected ? " on" : ""}" data-i="${i}">${esc(o.textContent)}</div>`).join("");
+    list.onclick = e => {
+      const o = e.target.closest(".opt");
+      if (!o) return;
+      sel.selectedIndex = +o.dataset.i;
+      close(); sync();
+      sel.dispatchEvent(new Event("input", { bubbles: true }));
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    wrap.append(list);
+    list.style.maxHeight = Math.max(160, innerHeight - btn.getBoundingClientRect().bottom - 16) + "px";   // down to the window's bottom
+    list.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+    document.addEventListener("mousedown", outside, true);
+  };
+  btn.onkeydown = e => { if (e.key === "Escape") close(); };
+  sel.addEventListener("input", sync);
+  new MutationObserver(sync).observe(sel, { attributes: true, childList: true, subtree: true });
+  // A value set from code (a saved filter) doesn't fire an event: catch it when it's set.
+  const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value");
+  Object.defineProperty(sel, "value", { get() { return desc.get.call(this); }, set(v) { desc.set.call(this, v); sync(); } });
+  sync();
+}
+new MutationObserver(() => document.querySelectorAll("#app select:not([data-menu]), header select:not([data-menu])").forEach(menuFor))
+  .observe(document.body, { childList: true, subtree: true });
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
