@@ -400,7 +400,9 @@ function hoverDot(ll, color) {
 // OpenStreetMap in grey: ride.py greys each tile once and keeps it on disk, so the map is plain
 // pictures (the grey is in the picture itself, so screenshots keep it too).
 function greyTiles() {
-  const layer = L.tileLayer("/tiles/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
+  // Not while a zoom is under way (that fetched every in-between level), and keep more around the edges.
+  const layer = L.tileLayer("/tiles/{z}/{x}/{y}.png", { maxZoom: 19, updateWhenZooming: false, keepBuffer: 4,
+    attribution: "&copy; OpenStreetMap contributors" });
   // An app server from before this change has no /tiles: show OpenStreetMap's own (colour) tiles until it's restarted.
   fetch("/tiles/0/0/0.png").then(r => { if (r.status === 404) layer.setUrl("https://tile.openstreetmap.org/{z}/{x}/{y}.png"); }).catch(() => {});
   return layer;
@@ -1309,7 +1311,7 @@ function planPage() {
       <div class="chart"><canvas id="pl-chart"></canvas></div>
       <div class="grade-key" id="pl-surfaces"></div>
     </div>`;
-  map = L.map(document.getElementById("map"), { zoomSnap: 0.5, wheelPxPerZoomLevel: 90 });
+  map = L.map(document.getElementById("map"), { zoomSnap: 0.5, wheelPxPerZoomLevel: 40 });
   greyTiles().addTo(map);
   const hp = map.createPane("hover"); hp.style.zIndex = 650; hp.style.pointerEvents = "none";
   const home = q1("SELECT avg(start_lat) lat, avg(start_lon) lon FROM (SELECT start_lat, start_lon FROM activities WHERE world = 'outdoor' AND start_lat IS NOT NULL ORDER BY start_ts DESC LIMIT 200)");

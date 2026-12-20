@@ -382,6 +382,34 @@ TILES_DIR = APP_DIR / "tiles"
 _tile_locks = {}
 
 
+_osm = None
+
+
+def _osm_get(path):
+    """A tile from tile.openstreetmap.org over a kept-open connection per thread (a new secure
+    connection for every tile was most of the wait)."""
+    import http.client
+    import threading
+    global _osm
+    if _osm is None:
+        _osm = threading.local()
+    for attempt in range(2):
+        conn = getattr(_osm, "conn", None) or http.client.HTTPSConnection("tile.openstreetmap.org", timeout=20)
+        _osm.conn = conn
+        try:
+            conn.request("GET", path, headers={"User-Agent": "Rides/1.0 (personal ride log; tiles cached on disk)"})
+            r = conn.getresponse()
+            data = r.read()
+            if r.status != 200:
+                raise OSError(f"tile server said {r.status}")
+            return data
+        except (http.client.HTTPException, ConnectionError, TimeoutError):
+            conn.close()
+            _osm.conn = None
+            if attempt:
+                raise
+
+
 def grey_tile(z, x, y):
     """PNG bytes of OpenStreetMap tile z/x/y, in grey."""
     import io
@@ -395,9 +423,7 @@ def grey_tile(z, x, y):
         if path.exists():
             return path.read_bytes()
         from PIL import Image
-        req = urllib.request.Request(f"https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-                                     headers={"User-Agent": "Rides/1.0 (personal ride log; tiles cached on disk)"})
-        img = Image.open(io.BytesIO(urllib.request.urlopen(req, timeout=20).read())).convert("L")
+        img = Image.open(io.BytesIO(_osm_get(f"/{z}/{x}/{y}.png"))).convert("L")
         img = img.point(lambda g: max(0, min(255, round(128 + (g - 128) * 0.85 + 12))))   # softer, a touch lighter
         out = io.BytesIO()
         img.save(out, "PNG", optimize=True)
