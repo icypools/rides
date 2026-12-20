@@ -244,6 +244,7 @@ function route() {
   if (h[0] === "trends") return trendsPage();
   if (h[0] === "segments") return segmentsPage();
   if (h[0] === "segment") return segmentPage(+h[1]);
+  if (h[0] === "plan") return planPage();
   if (h[0] === "rides" && h[1] && h[2]) return ridesPage(+h[1], +h[2]);
   ridesPage();
 }
@@ -1241,3 +1242,170 @@ new MutationObserver(muts => {
         if (!t.dataset.restored && t.tBodies[0]?.rows.length) restoreSort(t);
   }
 }).observe(document.getElementById("app"), { childList: true, subtree: true });
+
+// ------------------------------------------------------------ route planner
+// Click the map to add points; each stretch between two points is routed by BRouter (brouter.de,
+// OpenStreetMap data), which prefers bike paths and quiet roads, and returns the height of every
+// point and the road's OpenStreetMap tags, which say whether it's paved. The plan is kept between visits.
+const PLAN_PROFILES = [["trekking", "Bike paths and quiet roads"], ["fastbike-lowtraffic", "Road bike, quiet roads"],
+  ["safety", "Safest (most bike paths)"], ["gravel", "Gravel"]];
+const SURFACES = { paved: ["Paved", () => css("--accent")], unpaved: ["Unpaved", () => "#8a5a2b"], unknown: ["Surface unknown", () => "#9aa0a6"] };
+const PAVED_RE = /^(asphalt|paved|concrete(:.*)?|paving_stones|sett|chipseal|metal|wood|bricks)$/;
+const UNPAVED_RE = /^(unpaved|gravel|fine_gravel|compacted|dirt|earth|ground|grass|grass_paver|sand|mud|pebblestone|woodchips|rock)$/;
+function surfaceOf(tags) {
+  const s = /(?:^| )surface=(\S+)/.exec(tags)?.[1];
+  if (s) return PAVED_RE.test(s) ? "paved" : UNPAVED_RE.test(s) ? "unpaved" : "unknown";
+  const h = /(?:^| )highway=(\S+)/.exec(tags)?.[1];   // no surface tag: go by the kind of way
+  if (!h) return "unknown";
+  if (h === "track") return /tracktype=grade1/.test(tags) ? "paved" : "unpaved";
+  if (["path", "bridleway", "footway", "steps"].includes(h)) return "unknown";
+  return "paved";   // roads, and cycleways, are paved unless tagged otherwise
+}
+const legCache = {};
+async function brouterLeg(a, b, profile) {
+  const key = [a.lat, a.lon, b.lat, b.lon, profile].map(v => typeof v === "number" ? v.toFixed(6) : v).join(",");
+  if (legCache[key]) return legCache[key];
+  const url = `https://brouter.de/brouter?lonlats=${a.lon.toFixed(6)},${a.lat.toFixed(6)}%7C${b.lon.toFixed(6)},${b.lat.toFixed(6)}`
+    + `&profile=${profile}&alternativeidx=0&format=geojson`;
+  let text = "";
+  for (let attempt = 0; attempt < 4; attempt++) {   // the public server sometimes turns a request away when busy
+    if (attempt) await new Promise(res => setTimeout(res, 700 * attempt));
+    const res = await fetch(url).catch(() => null);
+    text = res ? await res.text() : "";
+    if (res?.ok && text.startsWith("{")) break;
+  }
+  if (!text.startsWith("{")) throw new Error(text.trim() || "the routing server didn't answer");
+  const f = JSON.parse(text).features[0], coords = f.geometry.coordinates;
+  const pts = coords.map(c => [c[1], c[0]]), ele = coords.map(c => c[2] ?? null);
+  // Each message row is a stretch of one way, ending at its point: give every step of the line the
+  // surface of the stretch it's in.
+  const [head, ...rows] = f.properties.messages, iLon = head.indexOf("Longitude"), iLat = head.indexOf("Latitude"), iTags = head.indexOf("WayTags");
+  const surf = new Array(pts.length).fill("unknown");
+  let i = 1;
+  for (const row of rows) {
+    const lon = +row[iLon] / 1e6, lat = +row[iLat] / 1e6, sf = surfaceOf(row[iTags] || "");
+    let j = i;
+    while (j < coords.length && !(Math.abs(coords[j][0] - lon) < 2e-6 && Math.abs(coords[j][1] - lat) < 2e-6)) j++;
+    if (j >= coords.length) continue;
+    for (; i <= j; i++) surf[i] = sf;
+  }
+  for (; i < pts.length; i++) surf[i] = surf[i - 1];
+  return legCache[key] = { pts, ele, surf, climb: +f.properties["filtered ascend"] || 0 };
+}
+
+function planPage() {
+  const saved = JSON.parse(localStorage.getItem("plan") || "{}");
+  const plan = { points: saved.points || [], profile: saved.profile || "trekking" };
+  app.innerHTML = `
+    <h1>Plan a ride</h1>
+    <div class="sub">Click the map to add points; the route between them follows bike paths and quiet roads. Drag a point to move it, click it to remove it.</div>
+    <div class="toolbar">
+      <select id="pl-profile">${PLAN_PROFILES.map(([v, l]) => `<option value="${v}" ${v === plan.profile ? "selected" : ""}>${l}</option>`).join("")}</select>
+      <button id="pl-undo">Undo last point</button> <button id="pl-back">Back to start</button> <button id="pl-clear">Clear</button>
+      <span class="count" id="pl-stats"></span>
+    </div>
+    <div id="map" class="map plan-map"></div>
+    <div class="panel plan-profile">
+      <div class="readout" id="pl-readout">Add two points to see the route's elevation profile.</div>
+      <div class="chart"><canvas id="pl-chart"></canvas></div>
+      <div class="grade-key" id="pl-surfaces"></div>
+    </div>`;
+  map = L.map(document.getElementById("map"), { zoomSnap: 0.25 });
+  greyTiles().addTo(map);
+  const hp = map.createPane("hover"); hp.style.zIndex = 650; hp.style.pointerEvents = "none";
+  const home = q1("SELECT avg(start_lat) lat, avg(start_lon) lon FROM (SELECT start_lat, start_lon FROM activities WHERE world = 'outdoor' AND start_lat IS NOT NULL ORDER BY start_ts DESC LIMIT 200)");
+  if (plan.points.length) map.fitBounds(L.latLngBounds(plan.points.map(p => [p.lat, p.lon])), { padding: [40, 40], maxZoom: 14 });
+  else if (home?.lat != null) map.setView([home.lat, home.lon], 12);
+  else map.setView([40.7, -74], 10);
+
+  const lineLayer = L.layerGroup().addTo(map), pinLayer = L.layerGroup().addTo(map);
+  let chart = null, dot = null, profilePts = [], run = 0;
+  const save = () => localStorage.setItem("plan", JSON.stringify(plan));
+  const pin = (p, i) => {
+    const last = i === plan.points.length - 1, cls = i === 0 ? "start" : last ? "end" : "via";
+    const m = L.marker([p.lat, p.lon], { draggable: true, title: "Drag to move, click to remove",
+      icon: L.divIcon({ className: "plan-pin " + cls, html: `<span>${i === 0 ? "S" : last ? "F" : i}</span>`, iconSize: [22, 22], iconAnchor: [11, 11] }) });
+    m.on("dragend", () => { const ll = m.getLatLng(); plan.points[i] = { lat: ll.lat, lon: ll.lng }; update(); });
+    m.on("click", () => { plan.points.splice(i, 1); update(); });
+    return m;
+  };
+  async function update() {
+    save();
+    const me = ++run;
+    pinLayer.clearLayers();
+    plan.points.forEach((p, i) => pin(p, i).addTo(pinLayer));
+    const stats = document.getElementById("pl-stats"), readout = document.getElementById("pl-readout");
+    if (plan.points.length < 2) {
+      lineLayer.clearLayers(); if (chart) { chart.destroy(); chart = null; }
+      stats.textContent = ""; document.getElementById("pl-surfaces").innerHTML = "";
+      readout.textContent = plan.points.length ? "Click the map again to add the next point." : "Click the map to start your route.";
+      return;
+    }
+    stats.textContent = "Routing…";
+    let legs;
+    try {
+      legs = await Promise.all(plan.points.slice(1).map((b, i) => brouterLeg(plan.points[i], b, plan.profile)));
+    } catch (e) {
+      if (me === run) stats.textContent = "Couldn't route that: " + e.message;
+      return;
+    }
+    if (me !== run) return;   // the plan changed while this was routing
+    // One line for the whole route, with distance along it.
+    const pts = [], ele = [], surf = [], dist = [];
+    for (const l of legs) l.pts.forEach((p, k) => {
+      if (k === 0 && pts.length) return;   // a leg starts where the last one ended
+      dist.push(pts.length ? dist[dist.length - 1] + 1000 * km(...pts[pts.length - 1], ...p) : 0);
+      pts.push(p); ele.push(l.ele[k]); surf.push(k === 0 ? l.surf[1] : l.surf[k]);
+    });
+    const total = dist[dist.length - 1], climb = legs.reduce((a, l) => a + l.climb, 0);
+    const bySurf = { paved: 0, unpaved: 0, unknown: 0 };
+    for (let k = 1; k < pts.length; k++) bySurf[surf[k]] += dist[k] - dist[k - 1];
+    lineLayer.clearLayers();
+    // One polyline per run of the same surface (surf[k] is the step from point k-1 to point k).
+    const runs = [];
+    for (let k = 1; k < pts.length; k++) {
+      if (runs.length && runs[runs.length - 1].kind === surf[k]) runs[runs.length - 1].to = k;
+      else runs.push({ kind: surf[k], from: k - 1, to: k });
+    }
+    for (const r of runs) L.polyline(pts.slice(r.from, r.to + 1), { color: "#fff", weight: 8, interactive: false }).addTo(lineLayer);
+    for (const r of runs) L.polyline(pts.slice(r.from, r.to + 1), { color: SURFACES[r.kind][1](), weight: 4,
+      dashArray: r.kind === "unpaved" ? "8 6" : null, interactive: false }).addTo(lineLayer);
+    stats.innerHTML = `<b>${fmt.dist(total)} ${fmt.distU()}</b> · ${fmt.elev(climb)} ${fmt.elevU()} up`;
+    document.getElementById("pl-surfaces").innerHTML = Object.entries(bySurf).filter(([, m]) => m > 0).map(([kd, m]) =>
+      `<span><i style="background:${SURFACES[kd][1]()}"></i>${SURFACES[kd][0]} ${fmt.dist(m)} ${fmt.distU()} (${Math.round(100 * m / total)}%)</span>`).join("");
+    // Elevation profile; hovering it shows the spot on the map.
+    const dk = imperial ? 1 / 1609.344 : 1 / 1000, ak = imperial ? 3.28084 : 1;
+    const step = Math.max(1, Math.ceil(pts.length / 800));
+    profilePts = pts.map((p, k) => ({ x: dist[k] * dk, y: (ele[k] ?? 0) * ak, ll: p, k })).filter((_, k) => k % step === 0 || k === pts.length - 1);
+    if (chart) chart.destroy();
+    chart = new Chart(document.getElementById("pl-chart"), {
+      type: "line",
+      data: { datasets: [{ data: profilePts, fill: "start", pointRadius: 0, borderWidth: 2, tension: 0.2,
+        segment: { borderColor: x => SURFACES[surf[profilePts[x.p1DataIndex].k]][1](), backgroundColor: x => SURFACES[surf[profilePts[x.p1DataIndex].k]][1]() + "40" } }] },
+      options: { animation: false, responsive: true, maintainAspectRatio: false, parsing: false,
+        interaction: { mode: "nearest", axis: "x", intersect: false },
+        plugins: { legend: { display: false }, tooltip: { enabled: false } },
+        onHover: (_, els) => showAt(els[0]?.index),
+        scales: { x: { type: "linear", min: 0, max: profilePts[profilePts.length - 1].x, ticks: { callback: v => v.toFixed(1) + " " + fmt.distU(), maxTicksLimit: 10 } },
+                  y: { grace: "10%", ticks: { callback: v => Math.round(v).toLocaleString() + " " + fmt.elevU(), maxTicksLimit: 6 } } } },
+    });
+    charts.push(chart);
+    readout.textContent = "Hover the profile to see that point on the map.";
+  }
+  function showAt(i) {
+    const p = profilePts[i];
+    if (!p) { if (dot) { dot.remove(); dot = null; } return; }
+    if (!dot) dot = hoverDot(p.ll, css("--text")).addTo(map);
+    dot.setLatLng(p.ll);
+    const a = profilePts[Math.max(0, i - 3)], b = profilePts[Math.min(profilePts.length - 1, i + 3)];
+    const g = b.x > a.x ? (b.y - a.y) / ((b.x - a.x) * (imperial ? 5280 : 1000)) * 100 : 0;
+    document.getElementById("pl-readout").innerHTML = `${p.x.toFixed(1)} ${fmt.distU()} · ${Math.round(p.y).toLocaleString()} ${fmt.elevU()} · <b>${g.toFixed(1)}%</b>`;
+  }
+  document.getElementById("pl-chart").onmouseleave = () => showAt(null);
+  map.on("click", e => { plan.points.push({ lat: e.latlng.lat, lon: e.latlng.lng }); update(); });
+  document.getElementById("pl-profile").oninput = e => { plan.profile = e.target.value; update(); };
+  document.getElementById("pl-undo").onclick = () => { plan.points.pop(); update(); };
+  document.getElementById("pl-back").onclick = () => { if (plan.points.length > 1) { plan.points.push({ ...plan.points[0] }); update(); } };
+  document.getElementById("pl-clear").onclick = () => { plan.points = []; update(); };
+  update();
+}
