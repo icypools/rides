@@ -402,7 +402,7 @@ function hoverDot(ll, color) {
 function greyTiles() {
   const layer = L.tileLayer("/tiles/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
   // An app server from before this change has no /tiles: show OpenStreetMap's own (colour) tiles until it's restarted.
-  fetch("/tiles/0/0/0.png", { method: "HEAD" }).then(r => { if (r.status === 404) layer.setUrl("https://tile.openstreetmap.org/{z}/{x}/{y}.png"); }).catch(() => {});
+  fetch("/tiles/0/0/0.png").then(r => { if (r.status === 404) layer.setUrl("https://tile.openstreetmap.org/{z}/{x}/{y}.png"); }).catch(() => {});
   return layer;
 }
 
