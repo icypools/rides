@@ -397,32 +397,10 @@ function hoverDot(ll, color) {
     icon: L.divIcon({ className: "hover-dot", html: `<span style="background:${color}"></span>`, iconSize: [16, 16], iconAnchor: [8, 8] }) });
 }
 
-// OpenStreetMap tiles turned grey pixel by pixel, so the grey is in the picture itself
-// (a CSS filter is skipped by window snapshots and some screenshots).
+// OpenStreetMap in grey: ride.py greys each tile once and keeps it on disk, so the map is plain
+// pictures (the grey is in the picture itself, so screenshots keep it too).
 function greyTiles() {
-  const Grey = L.TileLayer.extend({
-    createTile(coords, done) {
-      const tile = document.createElement("canvas"), size = this.getTileSize();
-      tile.width = size.x; tile.height = size.y;
-      const img = new Image();
-      img.crossOrigin = "anonymous";
-      img.onload = () => {
-        const ctx = tile.getContext("2d");
-        ctx.drawImage(img, 0, 0, size.x, size.y);
-        const d = ctx.getImageData(0, 0, size.x, size.y), px = d.data;
-        for (let i = 0; i < px.length; i += 4) {
-          const g = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
-          px[i] = px[i + 1] = px[i + 2] = Math.min(255, 128 + (g - 128) * 0.85 + 12);   // softer contrast, a touch lighter
-        }
-        ctx.putImageData(d, 0, 0);
-        done(null, tile);
-      };
-      img.onerror = e => done(e, tile);
-      img.src = this.getTileUrl(coords);
-      return tile;
-    },
-  });
-  return new Grey("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
+  return L.tileLayer("/tiles/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "&copy; OpenStreetMap contributors" });
 }
 
 const SEG_BLUE = "#1c4fd8";   // a segment or range picked inside a ride; the main line (ride or segment) is orange on every map
@@ -1318,7 +1296,7 @@ function planPage() {
       <div class="chart"><canvas id="pl-chart"></canvas></div>
       <div class="grade-key" id="pl-surfaces"></div>
     </div>`;
-  map = L.map(document.getElementById("map"), { zoomSnap: 0.25 });
+  map = L.map(document.getElementById("map"), { zoomSnap: 0.5, wheelPxPerZoomLevel: 90 });
   greyTiles().addTo(map);
   const hp = map.createPane("hover"); hp.style.zIndex = 650; hp.style.pointerEvents = "none";
   const home = q1("SELECT avg(start_lat) lat, avg(start_lon) lon FROM (SELECT start_lat, start_lon FROM activities WHERE world = 'outdoor' AND start_lat IS NOT NULL ORDER BY start_ts DESC LIMIT 200)");
@@ -1333,15 +1311,30 @@ function planPage() {
     const last = i === plan.points.length - 1, cls = i === 0 ? "start" : last ? "end" : "via";
     const m = L.marker([p.lat, p.lon], { draggable: true, title: "Drag to move, click to remove",
       icon: L.divIcon({ className: "plan-pin " + cls, html: `<span>${i === 0 ? "S" : last ? "F" : i}</span>`, iconSize: [22, 22], iconAnchor: [11, 11] }) });
-    m.on("dragend", () => { const ll = m.getLatLng(); plan.points[i] = { lat: ll.lat, lon: ll.lng }; update(); });
+    // While dragging, re-route as fast as the router answers (one request at a time), so the line follows.
+    let busy = false, again = false;
+    const live = async () => {
+      if (busy) { again = true; return; }
+      busy = true;
+      const ll = m.getLatLng(); plan.points[i] = { lat: ll.lat, lon: ll.lng };
+      await update({ dragging: true });
+      busy = false;
+      if (again && dragging) { again = false; live(); }
+    };
+    let dragging = false;
+    m.on("dragstart", () => { dragging = true; });
+    m.on("drag", live);
+    m.on("dragend", () => { dragging = false; const ll = m.getLatLng(); plan.points[i] = { lat: ll.lat, lon: ll.lng }; update(); });
     m.on("click", () => { plan.points.splice(i, 1); update(); });
     return m;
   };
-  async function update() {
+  async function update(opts = {}) {
     save();
     const me = ++run;
-    pinLayer.clearLayers();
-    plan.points.forEach((p, i) => pin(p, i).addTo(pinLayer));
+    if (!opts.dragging) {   // (not while a point is being dragged: that would drop it)
+      pinLayer.clearLayers();
+      plan.points.forEach((p, i) => pin(p, i).addTo(pinLayer));
+    }
     const stats = document.getElementById("pl-stats"), readout = document.getElementById("pl-readout");
     if (plan.points.length < 2) {
       routed = null;
@@ -1350,7 +1343,7 @@ function planPage() {
       readout.textContent = plan.points.length ? "Click the map again to add the next point." : "Click the map to start your route.";
       return;
     }
-    stats.textContent = "Routing…";
+    if (!opts.dragging) stats.textContent = "Routing…";
     let legs;
     try {
       legs = await Promise.all(plan.points.slice(1).map((b, i) => brouterLeg(plan.points[i], b, plan.profile)));

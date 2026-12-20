@@ -373,6 +373,42 @@ def default_title(start_ts, indoor, world):
     return f"{part} ride"
 
 
+# ---------------------------------------------------------------- grey map tiles
+
+# The outdoor maps are OpenStreetMap in grey. Each tile is fetched once, turned grey here and kept
+# in App Support, so maps load from disk and the browser just shows plain pictures (greying them
+# in the page made zooming slow and the map flash).
+TILES_DIR = APP_DIR / "tiles"
+_tile_locks = {}
+
+
+def grey_tile(z, x, y):
+    """PNG bytes of OpenStreetMap tile z/x/y, in grey."""
+    import io
+    import threading
+    import urllib.request
+    path = TILES_DIR / str(z) / str(x) / f"{y}.png"
+    if path.exists():
+        return path.read_bytes()
+    lock = _tile_locks.setdefault((z, x, y), threading.Lock())
+    with lock:
+        if path.exists():
+            return path.read_bytes()
+        from PIL import Image
+        req = urllib.request.Request(f"https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+                                     headers={"User-Agent": "Rides/1.0 (personal ride log; tiles cached on disk)"})
+        img = Image.open(io.BytesIO(urllib.request.urlopen(req, timeout=20).read())).convert("L")
+        img = img.point(lambda g: max(0, min(255, round(128 + (g - 128) * 0.85 + 12))))   # softer, a touch lighter
+        out = io.BytesIO()
+        img.save(out, "PNG", optimize=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_bytes(out.getvalue())
+        tmp.replace(path)
+        _tile_locks.pop((z, x, y), None)
+        return out.getvalue()
+
+
 # ---------------------------------------------------------------- planned routes
 
 # Routes made on the Plan page: one .gpx per route in ~/Documents/Rides/Routes (backed up by
@@ -1265,6 +1301,18 @@ def cmd_open(args, window=False):
                     return self.reply(200, find_place(qs.get("q", [""])[0], qs.get("lat", [None])[0], qs.get("lon", [None])[0]))
                 except Exception as e:
                     return self.reply(200, {"error": f"Couldn't look that place up ({e})."})
+            m = re.match(r"^/tiles/(\d+)/(\d+)/(\d+)\.png", self.path)
+            if m:   # grey OpenStreetMap tiles, cached on disk
+                try:
+                    data = grey_tile(*map(int, m.groups()))
+                except Exception as e:
+                    return self.reply(502, {"error": str(e)})
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "max-age=2592000")
+                self.end_headers()
+                return self.wfile.write(data)
             if self.path.startswith("/api/routes"):   # saved planned routes
                 return self.reply(200, list_routes())
             if self.path.startswith("/api/route?"):
