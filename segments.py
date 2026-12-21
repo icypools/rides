@@ -87,10 +87,7 @@ class Track:
         self.t = np.asarray(t, float)
         self.lat = np.asarray(lat, float)
         self.lon = np.asarray(lon, float)
-        self.alt = np.array([np.nan if a is None else a for a in alt], float)
-        self.power = np.array([np.nan if v is None else v for v in power], float)
-        self.hr = np.array([np.nan if v is None else v for v in hr], float)
-        self.cad = np.array([np.nan if v is None else v for v in cad], float)
+        self.alt, self.power, self.hr, self.cad = (np.asarray(v, float) for v in (alt, power, hr, cad))
         k = math.cos(math.radians(float(np.mean(self.lat))))
         dy = np.diff(self.lat) * (math.pi / 180) * EARTH_R
         dx = np.diff(self.lon) * (math.pi / 180) * EARTH_R * k
@@ -100,21 +97,21 @@ class Track:
         self.bbox = (self.lat.min(), self.lat.max(), self.lon.min(), self.lon.max())
 
 
-def load_tracks(con):
+def load_tracks(con, aids=None):
+    """Every ride with GPS (or only the rides `aids`) as a Track."""
     worlds = dict(con.execute("SELECT id, world FROM activities"))
+    only = f"AND activity_id IN ({','.join(str(int(a)) for a in aids)})" if aids is not None else ""
     rows = con.execute(
         "SELECT activity_id, t, lat_e6/1e6, lon_e6/1e6, alt_dm/10.0, power, hr, cadence FROM records "
-        "WHERE lat_e6 IS NOT NULL ORDER BY activity_id, t")
-    tracks, cur, buf = [], None, None
-    for r in rows:
-        if r[0] != cur:
-            if buf and len(buf[0]) > 10:
-                tracks.append(Track(cur, worlds.get(cur), *buf))
-            cur, buf = r[0], ([], [], [], [], [], [], [])
-        for i in range(7):
-            buf[i].append(r[i + 1])
-    if buf and len(buf[0]) > 10:
-        tracks.append(Track(cur, worlds.get(cur), *buf))
+        f"WHERE lat_e6 IS NOT NULL {only} ORDER BY activity_id, t").fetchall()
+    if not rows:
+        return []
+    a = np.array(rows, dtype=float)   # NULL becomes NaN
+    ids, first = np.unique(a[:, 0], return_index=True)
+    tracks = []
+    for aid, i, j in zip(ids, first, list(first[1:]) + [len(a)]):
+        if j - i > 10:
+            tracks.append(Track(int(aid), worlds.get(int(aid)), *a[i:j, 1:].T))
     return tracks
 
 
@@ -324,15 +321,18 @@ def overlap(a, b):
     pa, pb = np.array(a["polyline"]), np.array(b["polyline"])
     if len(pa) < 2 or len(pb) < 2:
         return 0.0
-    def near(p, q):   # for each point of p: index of the closest point of q, if within R
-        idx = []
-        for la, lo in p:
-            dq = dist_vec(q[:, 0], q[:, 1], la, lo)
-            k = int(np.argmin(dq))
-            idx.append(k if dq[k] < R else -1)
-        return np.array(idx)
-    ia = near(pa, pb)
-    hit = ia >= 0
+    m = R / 111000 * 2   # degrees: well over R either way
+    if (pa[:, 0].max() < pb[:, 0].min() - m or pb[:, 0].max() < pa[:, 0].min() - m
+            or pa[:, 1].max() < pb[:, 1].min() - m * 2 or pb[:, 1].max() < pa[:, 1].min() - m * 2):
+        return 0.0   # nowhere near each other
+    # For each point of a: the closest point of b, if within R (all pairs at once).
+    k = math.cos(math.radians(float(pa[0, 0])))
+    dy = (pa[:, None, 0] - pb[None, :, 0]) * (math.pi / 180) * EARTH_R
+    dx = (pa[:, None, 1] - pb[None, :, 1]) * (math.pi / 180) * EARTH_R * k
+    d = np.hypot(dx, dy)
+    ia = d.argmin(axis=1)
+    hit = d[np.arange(len(pa)), ia] < R
+    ia = np.where(hit, ia, -1)
     if hit.sum() < 2 or (np.diff(ia[hit]) > 0).mean() < 0.5:   # not shared, or ridden the other way
         return 0.0
     shared = hit.mean() * a["distance_m"]
@@ -651,22 +651,26 @@ def match(seg, tr):
     R = 30 if seg["world"] != "outdoor" else 50
     L = seg["distance_m"]
     ds = dist_vec(tr.lat, tr.lon, *seg["start"])
+    near = ds < R
+    if not near.any():
+        return []
     de = dist_vec(tr.lat, tr.lon, *seg["end"])
+    if de.min() >= R:
+        return []
     poly = np.array(seg["polyline"])
     checks = poly[np.linspace(1, len(poly) - 2, min(8, max(len(poly) - 2, 1))).astype(int)] if len(poly) > 2 else poly
-    efforts, i, n = [], 0, len(ds)
-    near = ds < R
-    while i < n:
-        if not near[i]:
-            i += 1
-            continue
-        j = i
-        while j < n and near[j]:
-            j += 1
+    efforts, n, done = [], len(ds), -1
+    # Each stretch of the ride near the segment's start (runs of `near`) is a possible effort.
+    at = np.flatnonzero(near)
+    cut = np.flatnonzero(np.diff(at) > 1)
+    for i, j in zip(np.concatenate([[at[0]], at[cut + 1]]), np.concatenate([at[cut], [at[-1]]]) + 1):
+        i, j = int(i), int(j)
+        if j <= done:
+            continue   # inside the effort just found
+        i = max(i, done)
         s = i + int(np.argmin(ds[i:j]))
         lo = int(np.searchsorted(tr.d, tr.d[s] + 0.85 * L))
         hi = int(np.searchsorted(tr.d, tr.d[s] + 1.2 * L + 2 * R))
-        found = False
         if lo < n:
             win = de[lo:hi + 1]
             e = lo + int(np.argmin(win))
@@ -680,11 +684,35 @@ def match(seg, tr):
                 wrong_way = g is not None and abs(g) >= 2 and not np.isnan(rise) and rise * g < 0
                 if not wrong_way and all(dv.min() < 2.5 * R for dv in dists) and all(a <= b for a, b in zip(order, order[1:])):
                     efforts.append(effort(tr, s, e))
-                    found = True
-                    i = e + 1
-        if not found:
-            i = j
+                    done = e + 1
     return efforts
+
+
+def add_efforts(con, aids):
+    """Quick update after an import: efforts of the rides `aids` on the segments already there,
+    with ranks redone. New segments those rides make only appear at the next full rebuild."""
+    tracks = load_tracks(con, aids)
+    rows = con.execute("SELECT id, world, start_lat, start_lon, end_lat, end_lon, distance_m, avg_grade, polyline "
+                       "FROM segments").fetchall()
+    touched = set()
+    for sid, world, la0, lo0, la1, lo1, dist, grade, poly in rows:
+        seg = dict(world=world, start=(la0, lo0), end=(la1, lo1), distance_m=dist, avg_grade=grade,
+                   polyline=json.loads(poly))
+        for tr in tracks:
+            if tr.world != world:
+                continue
+            for e in match(seg, tr):
+                con.execute("INSERT INTO segment_efforts (segment_id, activity_id, start_t, end_t, elapsed_s, distance_m, "
+                            "avg_power, avg_hr, avg_cadence, avg_speed) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            (sid, e["activity_id"], e["start_t"], e["end_t"], e["elapsed_s"], e["distance_m"],
+                             e["avg_power"], e["avg_hr"], e["avg_cadence"], e["avg_speed"]))
+                touched.add(sid)
+    for sid in touched:
+        ids = [r[0] for r in con.execute("SELECT rowid FROM segment_efforts WHERE segment_id = ? ORDER BY elapsed_s", (sid,))]
+        con.executemany("UPDATE segment_efforts SET rank = ? WHERE rowid = ?", [(i, rid) for i, rid in enumerate(ids, 1)])
+        con.execute("UPDATE segments SET effort_count = ? WHERE id = ?", (len(ids), sid))
+    con.commit()
+    return len(touched)
 
 
 def nanmean(a):
@@ -751,8 +779,6 @@ def rebuild(con, lookup=lambda lat, lon: None):
     by_world, by_aid = {}, {tr.aid: tr for tr in tracks}
     for tr in tracks:
         by_world.setdefault(tr.world, []).append(tr)
-    con.execute("DELETE FROM segment_efforts")
-    con.execute("DELETE FROM segments")
     found = []
     for seg in segs:
         if seg.get("portal"):
@@ -796,11 +822,15 @@ def rebuild(con, lookup=lambda lat, lon: None):
     for seg, why in removed:
         print(f"segments: dropped {seg['world']} {seg['kind']} {seg['distance_m'] / 1000:.1f} km ({len(seg['rides'])} rides): {why}")
 
+    for seg in kept:
+        if seg["origin"] == "auto":
+            seg["name"] = part_of_named(seg, named) or place_name(seg, seg["effs"], titles, lookup) or seg["name"]
+    # Everything is worked out: now swap the tables in one short write.
+    con.execute("DELETE FROM segment_efforts")
+    con.execute("DELETE FROM segments")
     total = 0
     for seg in kept:
         efforts = seg["effs"]
-        if seg["origin"] == "auto":
-            seg["name"] = part_of_named(seg, named) or place_name(seg, efforts, titles, lookup) or seg["name"]
         sid = con.execute(
             "INSERT INTO segments (name, kind, origin, world, start_lat, start_lon, end_lat, end_lon, "
             "distance_m, elev_gain_m, avg_grade, polyline, effort_count) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",

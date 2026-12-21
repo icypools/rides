@@ -118,6 +118,18 @@ function q(sql, params = []) {
   return out;
 }
 const q1 = (sql, p) => q(sql, p)[0];
+// The second-by-second records aren't in the copy of the database the page loads (they are most
+// of its size): queries on them go to the app's server, which answers in a few milliseconds, so
+// a plain synchronous request keeps the pages' code simple.
+function qRecords(sql, params = []) {
+  const x = new XMLHttpRequest();
+  x.open("POST", "api/q", false);
+  x.setRequestHeader("Content-Type", "application/json");
+  x.send(JSON.stringify({ sql, params }));
+  const r = JSON.parse(x.responseText);
+  if (r.error) throw new Error(r.error);
+  return r.rows.map(row => Object.fromEntries(r.cols.map((c, i) => [c, row[i]])));
+}
 
 // ------------------------------------------------------------ loading
 let SQL;
@@ -380,7 +392,7 @@ fetch("zwift-worlds.json").then(r => r.json()).then(w => { zwiftWorlds = w; }).c
 // done there: the roads you have ridden, in white, under the current route.
 function worldRoads(world) {
   if (roadCache[world]) return roadCache[world];
-  const rows = q(`SELECT r.activity_id a, r.lat_e6 la, r.lon_e6 lo FROM records r JOIN activities a ON a.id = r.activity_id
+  const rows = qRecords(`SELECT r.activity_id a, r.lat_e6 la, r.lon_e6 lo FROM records r JOIN activities a ON a.id = r.activity_id
                   WHERE a.world = ? AND r.lat_e6 IS NOT NULL AND r.t % 4 = 0 ORDER BY r.activity_id, r.t`, [world]);
   const lines = []; let cur = [], prev;
   for (const r of rows) {
@@ -481,7 +493,7 @@ function directionMarks(map, pts, color) {
 function ridePage(id) {
   const a = q1("SELECT * FROM activities WHERE id = ?", [id]);
   if (!a) { app.innerHTML = "<p>Ride not found.</p>"; return; }
-  const recs = q(`SELECT t, lat_e6, lon_e6, alt_dm, dist_m, speed_cms, power, cadence, hr, temp,
+  const recs = qRecords(`SELECT t, lat_e6, lon_e6, alt_dm, dist_m, speed_cms, power, cadence, hr, temp,
     json_extract(extra, '$.resistance') resistance FROM records WHERE activity_id = ? ORDER BY t`, [id]);
   const laps = q("SELECT * FROM laps WHERE activity_id = ? ORDER BY idx", [id]);
   const bests = q("SELECT duration_s, watts FROM power_bests WHERE activity_id = ? ORDER BY duration_s", [id]);
@@ -1088,7 +1100,7 @@ const gradeColor = g => (GRADE_BANDS.find(([b]) => Math.abs(g) < b) || GRADE_BAN
 // Elevation profile of a climb (from its fastest effort), coloured by gradient. Hovering the
 // profile or the route on the map shows distance, elevation and the gradient at that spot.
 function climbProfile(s, best) {
-  const recs = q(`SELECT lat_e6, lon_e6, alt_dm, dist_m FROM records WHERE activity_id = ? AND t BETWEEN ? AND ?
+  const recs = qRecords(`SELECT lat_e6, lon_e6, alt_dm, dist_m FROM records WHERE activity_id = ? AND t BETWEEN ? AND ?
                   AND alt_dm IS NOT NULL AND dist_m IS NOT NULL ORDER BY t`, [best.activity_id, best.start_t, best.end_t]);
   if (recs.length < 5) { document.getElementById("c-prof").closest(".panel").remove(); return; }
   const d0 = recs[0].dist_m, D = recs.map(r => r.dist_m - d0), A = recs.map(r => r.alt_dm / 10);

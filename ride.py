@@ -875,6 +875,70 @@ def rebuild_segments(con):
         lookup.save()
 
 
+_rebuild_lock = None
+WEB_DB_PATH = APP_DIR / "web.sqlite"
+_web_db_lock = None
+
+
+def web_db():
+    """What the app's page loads: the database without the second-by-second records (most of
+    its size), remade whenever the database has changed. The page asks for one ride's records
+    at a time through /api/q."""
+    import threading
+    global _web_db_lock
+    _web_db_lock = _web_db_lock or threading.Lock()
+    with _web_db_lock:
+        if WEB_DB_PATH.exists() and WEB_DB_PATH.stat().st_mtime >= DB_PATH.stat().st_mtime:
+            return WEB_DB_PATH
+        tmp = WEB_DB_PATH.with_suffix(".tmp")
+        tmp.unlink(missing_ok=True)
+        src = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=120)
+        src.execute("ATTACH ? AS w", (str(tmp),))
+        schema = src.execute("SELECT type, name, tbl_name, sql FROM main.sqlite_master WHERE sql IS NOT NULL "
+                             "AND name NOT LIKE 'sqlite_%'").fetchall()
+        with src:   # one transaction: a consistent copy even while a rebuild writes
+            for typ, name, tbl, sql in schema:
+                if typ == "table" and name != "records":
+                    src.execute(re.sub(r"(?i)^CREATE TABLE (IF NOT EXISTS )?", "CREATE TABLE w.", sql, 1))
+                    src.execute(f'INSERT INTO w."{name}" SELECT * FROM main."{name}"')
+            for typ, name, tbl, sql in schema:
+                if typ == "index" and tbl != "records":
+                    src.execute(re.sub(r"(?i)^CREATE (UNIQUE )?INDEX (IF NOT EXISTS )?", lambda m: f"CREATE {m[1] or ''}INDEX w.", sql, 1))
+        src.close()
+        tmp.replace(WEB_DB_PATH)
+        return WEB_DB_PATH
+
+
+def read_query(sql, params):
+    """A read-only query on the full database, for the page (one ride's records)."""
+    con = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=120)
+    try:
+        cur = con.execute(sql, params)
+        return {"cols": [d[0] for d in cur.description or []], "rows": cur.fetchall()}
+    finally:
+        con.close()
+
+
+def rebuild_in_background():
+    """The full segment rebuild (20-40 s) after a quick import, without holding up the app: new
+    segments a ride makes appear the next time the app loads your rides."""
+    import threading
+    global _rebuild_lock
+    _rebuild_lock = _rebuild_lock or threading.Lock()
+
+    def go():
+        with _rebuild_lock:
+            con = connect()
+            try:
+                rebuild_segments(con)
+            except Exception as e:
+                print("segment rebuild failed:", e)
+            finally:
+                con.close()
+            backup()
+    threading.Thread(target=go, daemon=True).start()
+
+
 BACKUP_PATH = FIT_DIR / "rides-backup.sqlite"   # in ~/Documents, so iCloud keeps a copy
 
 
@@ -883,7 +947,7 @@ def connect():
     if not DB_PATH.exists() and BACKUP_PATH.exists():  # new Mac, or app data wiped
         print(f"restoring database from {BACKUP_PATH}")
         DB_PATH.write_bytes(BACKUP_PATH.read_bytes())
-    con = sqlite3.connect(DB_PATH)
+    con = sqlite3.connect(DB_PATH, timeout=120)   # wait out a segment rebuild writing in the background
     con.execute("PRAGMA foreign_keys=OFF")
     con.executescript(SCHEMA)
     cols = {r[1] for r in con.execute("PRAGMA table_info(activities)")}
@@ -1179,7 +1243,9 @@ def import_file(con, path, titles):
     return "imported"
 
 
-def import_paths(paths):
+def import_paths(paths, quick=False):
+    """Import .fit files. quick: only add the new rides' efforts on existing segments (seconds),
+    leaving the full segment rebuild to the caller (see rebuild_in_background)."""
     files, titles = [], load_titles()
     for p in paths:
         p = Path(p).expanduser()
@@ -1192,6 +1258,7 @@ def import_paths(paths):
     # Oldest first, Zwift before Garmin on ties, so a Zwift original wins over its Garmin copy.
     files.sort(key=lambda f: (f.name[:10], "zwift" not in str(f).lower()))
     con = connect()
+    newest_before = con.execute("SELECT coalesce(max(id), 0) FROM activities").fetchone()[0]
     counts = {}
     for i, f in enumerate(files, 1):
         status = import_file(con, f, titles)
@@ -1204,14 +1271,19 @@ def import_paths(paths):
     print("summary:", ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "no .fit files found")
     if counts.get("imported"):
         name_portal_rides(con)
-        rebuild_segments(con)
+        if quick:
+            fill_route_cells(con)
+            fill_route_lines(con)
+            segments.add_efforts(con, [r[0] for r in con.execute("SELECT id FROM activities WHERE id > ?", (newest_before,))])
+        else:
+            rebuild_segments(con)
     con.close()
     if counts.get("imported"):
         backup()
     return counts
 
 
-def sync_new(since=None):
+def sync_new(since=None, quick=False):
     """Download new rides from Garmin and import them. Returns the number of rides added.
     Downloads go to a temporary folder; only rides that are new (not a duplicate of one
     you have) are kept, in FIT_DIR."""
@@ -1230,7 +1302,7 @@ def sync_new(since=None):
         if not got:
             return 0
         save_titles({p.name: t for _, p, t in got if t})
-        added = import_paths([p for _, p, _ in got]).get("imported", 0)
+        added = import_paths([p for _, p, _ in got], quick).get("imported", 0)
     con = connect()
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     con.executemany("INSERT OR IGNORE INTO garmin_seen VALUES (?, ?)", [(aid, now) for aid, _, _ in got])
@@ -1299,7 +1371,7 @@ def cmd_open(args, window=False):
 
         def translate_path(self, path):
             if path.split("?")[0] == "/rides.sqlite":
-                return str(DB_PATH)
+                return str(web_db())
             m = re.fullmatch(r"/zwift-maps/([a-z-]+)\.png", path.split("?")[0])
             if m:   # zwiftmap.com's world maps, downloaded once and kept in App Support
                 try:
@@ -1404,6 +1476,13 @@ def cmd_open(args, window=False):
         def do_POST(self):
             if self.foreign():
                 return
+            if self.path.startswith("/api/q"):   # the page's reads of second-by-second records
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}")
+                try:
+                    return self.reply(200, read_query(body["sql"], body.get("params", [])))
+                except (sqlite3.Error, KeyError) as e:
+                    return self.reply(200, {"error": str(e)})
             if self.path.startswith("/api/bye"):
                 state["seen"] = time.time() - timeout + 15  # quit soon unless another tab pings
                 return self.reply(204)
@@ -1411,7 +1490,9 @@ def cmd_open(args, window=False):
                 import garmin
                 with sync_lock:
                     try:
-                        added = sync_new()
+                        added = sync_new(quick=True)
+                        if added:
+                            rebuild_in_background()
                         import peloton
                         if peloton.has_login():   # new Peloton classes, with their second-by-second data
                             try:
