@@ -193,7 +193,7 @@ def zwift_world(lat, lon, title):
 
 
 def load_titles():
-    """Ride titles: titles.json (by file name) and the Dec 2026 export manifest (by sha256)."""
+    """Ride titles: titles.json (by file name) and an import's manifest.json (by sha256)."""
     titles = {}
     if TITLES.exists():
         titles.update(json.loads(TITLES.read_text()))
@@ -379,6 +379,15 @@ def default_title(start_ts, indoor, world):
 # in App Support, so maps load from disk and the browser just shows plain pictures (greying them
 # in the page made zooming slow and the map flash).
 TILES_DIR = APP_DIR / "tiles"
+TILE_DAYS = 90   # tiles older than this are dropped (and fetched fresh if you look there again)
+
+
+def tidy_tiles():
+    import time
+    old = time.time() - TILE_DAYS * 86400
+    for f in TILES_DIR.glob("*/*/*.png"):
+        if f.stat().st_mtime < old:
+            f.unlink(missing_ok=True)
 _tile_locks = {}
 
 
@@ -414,7 +423,6 @@ def grey_tile(z, x, y):
     """PNG bytes of OpenStreetMap tile z/x/y, in grey."""
     import io
     import threading
-    import urllib.request
     path = TILES_DIR / str(z) / str(x) / f"{y}.png"
     if path.exists():
         return path.read_bytes()
@@ -455,7 +463,7 @@ def list_routes():
         return []
     out = []
     for p in sorted(ROUTES_DIR.glob("*.gpx"), key=lambda p: -p.stat().st_mtime):
-        m = re.search(r"<ridelog:distance>([\d.]+)<", p.read_text(errors="ignore"))
+        m = re.search(r"<(?:rides|ridelog):distance>([\d.]+)<", p.read_text(errors="ignore"))
         out.append({"name": p.stem, "distance_m": float(m[1]) if m else None, "modified": p.stat().st_mtime})
     return out
 
@@ -622,6 +630,11 @@ def name_portal_rides(con):
         rec = con.execute("SELECT dist, alt FROM records_v WHERE activity_id = ? ORDER BY t", (aid,)).fetchall()
         return climb_profile([r[0] for r in rec], [r[1] for r in rec])
     named, new_titles = 0, {}
+
+    def retitle(aid, t):
+        con.execute("UPDATE activities SET title = ? WHERE id = ?", (t, aid))
+        for (path,) in con.execute("SELECT path FROM files WHERE activity_id = ? AND status = 'imported'", (aid,)):
+            new_titles[Path(path).name] = t
     for refresh in (False, True):    # a climb not on the cached list: fetch the list again, once
         climbs = portal_list(refresh)
         left = []
@@ -634,9 +647,7 @@ def name_portal_rides(con):
             t = portal_title(*m, world)
             if t == title:
                 continue
-            con.execute("UPDATE activities SET title = ? WHERE id = ?", (t, aid))
-            for (path,) in con.execute("SELECT path FROM files WHERE activity_id = ? AND status = 'imported'", (aid,)):
-                new_titles[Path(path).name] = t
+            retitle(aid, t)
             print(f"named ride {aid}: {t}")
             named += 1
         rides = left
@@ -651,9 +662,7 @@ def name_portal_rides(con):
             continue    # no big climb straight from the portal: some other ride
         t = f"Climb Portal ride in {world.replace('-', ' ').title()}"
         if t != title:
-            con.execute("UPDATE activities SET title = ? WHERE id = ?", (t, aid))
-            for (path,) in con.execute("SELECT path FROM files WHERE activity_id = ? AND status = 'imported'", (aid,)):
-                new_titles[Path(path).name] = t
+            retitle(aid, t)
     con.commit()
     if new_titles:
         save_titles(new_titles)    # so a re-import keeps the name
@@ -710,7 +719,6 @@ ROADS = APP_DIR / "roads.json"   # road shapes already looked up
 def get_road(name, city="", state=""):
     """Points every ~100 m along the OpenStreetMap road `name` in `city`, from Nominatim (each piece
     of the road is its own OSM way, so ask for all of them). Returns {"points": [[lat, lon], ...]}."""
-    import math
     import urllib.parse
     import urllib.request
     key = f"{name}|{city}|{state}"
@@ -825,6 +833,7 @@ def fill_route_cells(con):
     that go near a place without scanning every GPS point in the browser."""
     con.execute("CREATE TABLE IF NOT EXISTS route_cells (activity_id INTEGER NOT NULL, la INTEGER NOT NULL, "
                 "lo INTEGER NOT NULL, PRIMARY KEY (activity_id, la, lo)) WITHOUT ROWID")
+    con.execute("CREATE INDEX IF NOT EXISTS route_cells_ll ON route_cells (la, lo)")   # "rides near a place"
     con.execute("DELETE FROM route_cells WHERE activity_id NOT IN (SELECT id FROM activities)")
     k = CELL * 1e6
     n = con.execute(f"""INSERT OR IGNORE INTO route_cells
@@ -907,12 +916,15 @@ ZONES = {"UTC": 0, "GMT": 0, "EST": -5, "EDT": -4, "CST": -6, "CDT": -5, "MST": 
          "PST": -8, "PDT": -7}
 
 
+def peloton_title(title, instructor):
+    return (title or "Peloton ride") + (f" with {instructor}" if instructor else "")
+
+
 def import_peloton(csv_path):
     """Add cycling classes from Peloton's workout CSV export (summary numbers only: Peloton's
     CSV has no second-by-second data). Each class is keyed by its start time, so re-importing
     a newer export only adds new classes."""
     import csv
-    import re
     import shutil
     csv_path = Path(csv_path).expanduser()
     APP_DIR.mkdir(parents=True, exist_ok=True)
@@ -958,9 +970,7 @@ def import_peloton(csv_path):
         mph, miles = num(row.get("Avg. Speed (mph)")), num(row.get("Distance (mi)"))
         if mph and mph > 60:  # a broken class record (e.g. 221 mph): drop the impossible numbers
             mph = miles = None
-        title = row.get("Title") or "Peloton ride"
-        if row.get("Instructor Name"):
-            title += f" with {row['Instructor Name']}"
+        title = peloton_title(row.get("Title"), row.get("Instructor Name"))
         insert(con, "files", dict(base, status="imported"))
         aid = insert(con, "activities", dict(
             file_sha256=key, source="peloton", category="peloton", indoor=1, world="peloton",
@@ -1006,9 +1016,7 @@ def import_peloton_streams(download=True):
                           "OR abs(abs(start_ts-?)-3600) <= 59) ORDER BY abs(start_ts-?) LIMIT 1",
                           (ts, ts, ts, ts)).fetchone()
         ride_ = w.get("ride") or {}
-        title = ride_.get("title") or "Peloton ride"
-        if (ride_.get("instructor") or {}).get("name"):
-            title += f" with {ride_['instructor']['name']}"
+        title = peloton_title(ride_.get("title"), (ride_.get("instructor") or {}).get("name"))
         if row:
             aid = row[0]
             if con.execute("SELECT 1 FROM records WHERE activity_id=? LIMIT 1", (aid,)).fetchone():
@@ -1046,7 +1054,7 @@ def add_peloton_records(con, aid, w, peloton):
     secs, m, units = peloton.streams(w)
     fix = PELOTON_POWER_FIX if w["start_time"] < PELOTON_FIX_UNTIL else 1.0
     to_ms = 1.609344 / 3.6 if (units.get("speed") or "mph") == "mph" else 1 / 3.6
-    val = lambda slug, i: (m.get(slug) or [None] * (i + 1))[i] if i < len(m.get(slug) or []) else None
+    val = lambda slug, i: m[slug][i] if i < len(m.get(slug) or []) else None
     rows, dist, last_t = [], 0.0, 0
     for i, t in enumerate(secs):
         t = int(t)
@@ -1286,7 +1294,8 @@ def cmd_open(args, window=False):
             pass
 
         def end_headers(self):
-            self.send_header("Cache-Control", "no-cache")
+            if not self.path.startswith("/tiles/"):   # map tiles say how long to keep them themselves
+                self.send_header("Cache-Control", "no-cache")
             super().end_headers()
 
         def translate_path(self, path):
@@ -1299,7 +1308,6 @@ def cmd_open(args, window=False):
                 except Exception as e:
                     print("zwift map:", e)
             return super().translate_path(path)
-            return super().translate_path(path)
 
         def reply(self, code, body=None):
             data = json.dumps(body).encode() if body is not None else b""
@@ -1309,7 +1317,23 @@ def cmd_open(args, window=False):
             self.end_headers()
             self.wfile.write(data)
 
+        def foreign(self):
+            """A request another web page made (or one through a DNS-rebinding trick): only this
+            app's own pages may read the data or change anything."""
+            own = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
+            origin = self.headers.get("Origin")
+            if self.headers.get("Host") not in own or (origin and origin.split("//")[-1] not in own):
+                self.send_error(403)
+                return True
+            return False
+
+        def do_HEAD(self):
+            if not self.foreign():
+                super().do_HEAD()
+
         def do_GET(self):
+            if self.foreign():
+                return
             if self.path.startswith("/api/ping"):
                 state["seen"] = time.time()
                 return self.reply(200, {"ok": True})
@@ -1370,6 +1394,8 @@ def cmd_open(args, window=False):
             return super().do_GET()
 
         def do_POST(self):
+            if self.foreign():
+                return
             if self.path.startswith("/api/bye"):
                 state["seen"] = time.time() - timeout + 15  # quit soon unless another tab pings
                 return self.reply(204)
@@ -1404,8 +1430,6 @@ def cmd_open(args, window=False):
                     path = route_path(body.get("name"))
                     if self.path.startswith("/api/route/save"):
                         ROUTES_DIR.mkdir(parents=True, exist_ok=True)
-                        if body.get("old") and body["old"] != body["name"]:
-                            route_path(body["old"]).unlink(missing_ok=True)   # renamed
                         path.write_text(body["gpx"])
                         return self.reply(200, {"ok": True, "path": str(path)})
                     if self.path.startswith("/api/route/delete"):
@@ -1457,6 +1481,7 @@ def cmd_open(args, window=False):
     try:
         import router
         router.tidy()   # map data for the Plan page that hasn't been used in a while
+        threading.Thread(target=tidy_tiles, daemon=True).start()
     except Exception as e:
         print("router tidy:", e)
     print(f"ridelog at {url}")

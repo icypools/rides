@@ -18,6 +18,7 @@ import json
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -126,12 +127,10 @@ class Client:
         return self.get(f"/api/workout/{workout_id}/performance_graph", every_n=1)
 
 
-import urllib.parse  # noqa: E402  (used by Client.get)
-
 
 def download(progress=print):
     """Save every cycling class's workout + second-by-second graph to PELOTON_DIR (skips ones
-    already saved). Returns the list of saved workout dicts."""
+    already saved). Returns the paths of all saved classes."""
     PELOTON_DIR.mkdir(parents=True, exist_ok=True)
     c = Client()
     out = []
@@ -150,7 +149,7 @@ def download(progress=print):
 
 
 def streams(w):
-    """(seconds, {slug: values}) at 1 s from a saved workout."""
+    """(seconds, {slug: values}, {slug: unit}) at 1 s from a saved workout."""
     g = w["performance_graph"]
     every = g.get("every_n") or 1
     secs = g.get("seconds_since_pedaling_start") or []

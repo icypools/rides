@@ -8,6 +8,7 @@ let map;
 
 // ------------------------------------------------------------ units & formatting
 let imperial = localStorage.getItem("units") !== "metric";
+const profileUnits = () => ({ dk: imperial ? 1 / 1609.344 : 1 / 1000, ak: imperial ? 3.28084 : 1 });   // metres → mi/km, ft/m
 const unitsBtn = document.getElementById("units");
 function setUnitsLabel() { unitsBtn.textContent = imperial ? "mi / ft" : "km / m"; }
 unitsBtn.onclick = () => { imperial = !imperial; localStorage.setItem("units", imperial ? "imperial" : "metric"); setUnitsLabel(); route(); };
@@ -331,9 +332,9 @@ function ridesPage(from, to) {
   const f = JSON.parse(sessionStorage.getItem("rideFilter") || "{}");
   ["year", "text"].forEach(k => { if (f[k]) document.getElementById("f-" + k).value = f[k]; });
   if (period) document.getElementById("f-year").hidden = true;
-  const home = q1("SELECT avg(start_lat) lat, avg(start_lon) lon FROM (SELECT start_lat, start_lon FROM activities WHERE world = 'outdoor' AND start_lat IS NOT NULL ORDER BY start_ts DESC LIMIT 200)");
+  const home = homeArea();
   const picker = hasCells ? placePicker("r", { saved: f.near, radius: f.radius || 5, noun: "ride", onChange: () => render(),
-    home: home?.lat != null ? home : null, count: (p, r) => Object.keys(ridesNear(p, r)).length }) : { places: [] };
+    home, count: (p, r) => Object.keys(ridesNear(p, r)).length }) : { places: [] };
   const render = () => {
     const year = document.getElementById("f-year").value,
       text = document.getElementById("f-text").value.trim(), place = placePicked("f-place");
@@ -364,7 +365,9 @@ function ridesPage(from, to) {
       <td class="num">${fmt.elev(r.ascent_m)} ${fmt.elevU()}</td><td class="num">${fmt.speed(r.avg_speed)} ${fmt.speedU()}</td>
       <td class="num">${fmt.int(r.avg_power)}</td><td class="num">${fmt.int(r.np)}</td><td class="num">${fmt.int(r.avg_hr)}</td></tr>`).join("");
   };
-  ["f-place", "f-year", "f-text"].forEach(id => document.getElementById(id).oninput = render);
+  ["f-place", "f-year"].forEach(id => document.getElementById(id).oninput = render);
+  let typing;   // the search box: redraw once typing pauses, not on every letter
+  document.getElementById("f-text").oninput = () => { clearTimeout(typing); typing = setTimeout(render, 150); };
   document.getElementById("rows").onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/ride/" + tr.dataset.id; };
   render();
 }
@@ -397,15 +400,18 @@ function hoverDot(ll, color) {
     icon: L.divIcon({ className: "hover-dot", html: `<span style="background:${color}"></span>`, iconSize: [16, 16], iconAnchor: [8, 8] }) });
 }
 
+// Where you ride lately (the middle of your last 200 outdoor starts), or null.
+function homeArea() {
+  const h = q1("SELECT avg(start_lat) lat, avg(start_lon) lon FROM (SELECT start_lat, start_lon FROM activities WHERE world = 'outdoor' AND start_lat IS NOT NULL ORDER BY start_ts DESC LIMIT 200)");
+  return h?.lat != null ? h : null;
+}
+
 // OpenStreetMap in grey: ride.py greys each tile once and keeps it on disk, so the map is plain
 // pictures (the grey is in the picture itself, so screenshots keep it too).
 function greyTiles() {
   // Not while a zoom is under way (that fetched every in-between level), and keep more around the edges.
-  const layer = L.tileLayer("/tiles/{z}/{x}/{y}.png", { maxZoom: 19, updateWhenZooming: false, keepBuffer: 4,
+  return L.tileLayer("/tiles/{z}/{x}/{y}.png", { maxZoom: 19, updateWhenZooming: false, keepBuffer: 4,
     attribution: "&copy; OpenStreetMap contributors" });
-  // An app server from before this change has no /tiles: show OpenStreetMap's own (colour) tiles until it's restarted.
-  fetch("/tiles/0/0/0.png").then(r => { if (r.status === 404) layer.setUrl("https://tile.openstreetmap.org/{z}/{x}/{y}.png"); }).catch(() => {});
-  return layer;
 }
 
 const SEG_BLUE = "#1c4fd8";   // a segment or range picked inside a ride; the main line (ride or segment) is orange on every map
@@ -573,8 +579,8 @@ function ridePage(id) {
   if (et) {
     et.addEventListener("mouseover", e => { const tr = e.target.closest("tr"); if (tr) rideHighlight(+tr.dataset.t0, +tr.dataset.t1); });
     et.addEventListener("mouseleave", () => rideHighlight(null));
+    et.onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/segment/" + tr.dataset.sid; };
   }
-  if (et) et.onclick = e => { const tr = e.target.closest("tr"); if (tr) location.hash = "#/segment/" + tr.dataset.sid; };
 }
 
 let hoverHooks = { show() {}, hide() {}, band() {} };
@@ -595,7 +601,7 @@ function rideCharts(recs, a) {
     { key: "alt_dm", k: imperial ? 0.328084 : 0.1, label: "Elevation", unit: fmt.elevU(), color: css("--alt"), fill: true },
   ].filter(m => recs.some(r => r[m.key] != null && r[m.key] !== 0));
   if (!metrics.length) {
-    panel.innerHTML = `<p class="muted">${"No recorded data."}</p>`;
+    panel.innerHTML = `<p class="muted">No recorded data.</p>`;
     return;
   }
   let hoverT = null, band = null;
@@ -734,12 +740,12 @@ function lifetimeMap() {
     group.clearLayers();
     const where = `a.start_ts >= ${Math.floor(since)} AND ${catSql("a.")}`;
     const lines = q(`SELECT l.line FROM route_lines l JOIN activities a ON a.id = l.activity_id WHERE ${where}`).map(r => JSON.parse(r.line));
-    for (const pts of lines) L.polyline(pts, { color, weight: 2.5, opacity: 0.45, interactive: false }).addTo(group);
+    if (lines.length) L.polyline(lines, { color, weight: 2.5, opacity: 0.45, interactive: false }).addTo(group);   // one layer for all rides
     // The ~5 km square the most rides passed through, then about 15 km around it.
     const top = q1(`SELECT CAST(round(c.la * ${CELL} / 0.05) AS INTEGER) x, CAST(round(c.lo * ${CELL} / 0.05) AS INTEGER) y, count(DISTINCT c.activity_id) n
                     FROM route_cells c JOIN activities a ON a.id = c.activity_id WHERE ${where} GROUP BY x, y ORDER BY n DESC LIMIT 1`);
     if (top) m.fitBounds([[top.x * 0.05 - 0.12, top.y * 0.05 - 0.15], [top.x * 0.05 + 0.12, top.y * 0.05 + 0.15]]);
-    else if (!m._loaded) m.setView([41.5, -73.5], 8);
+    else if (!m._loaded) m.setView([30, 0], 2);
     document.getElementById("life-note").textContent = lines.length
       ? `${lines.length.toLocaleString()} outdoor ride${lines.length === 1 ? "" : "s"} in this time frame. Click the map to zoom with the scroll wheel or trackpad; zoom out to see everywhere else.`
       : "No outdoor rides in this time frame.";
@@ -874,7 +880,6 @@ function trendsPage() {
   }
 }
 
-// ------------------------------------------------------------ segments
 // ------------------------------------------------------------ near a place
 // A "Near a place…" box: towns from OpenStreetMap drop down as you type; tick one or more and the
 // page lists what's near any ticked place. Each ticked place stays on its own row, to untick.
@@ -971,7 +976,6 @@ function segmentsPage() {
   const saved = JSON.parse(sessionStorage.getItem("segFilter") || "{}");
   if (saved.kind) document.getElementById("s-kind").value = saved.kind;
   if (saved.text) document.getElementById("s-text").value = saved.text;
-  const pts = q("SELECT start_lat la, start_lon lo, end_lat la2, end_lon lo2 FROM segments WHERE world = 'outdoor'");
   // A segment is on a road when most of it is within 60 m of the road.
   const segLines = {};
   const onRoad = (p, s) => {
@@ -985,8 +989,8 @@ function segmentsPage() {
   const outdoorSegs = q("SELECT id, polyline, start_lat, start_lon, end_lat, end_lon FROM segments WHERE world = 'outdoor'");
   const picker = placePicker("s", {
     saved: saved.near, radius: saved.radius || 5, noun: "segment", onChange: () => render(),
-    home: pts.length ? { lat: median(pts.map(p => p.la)), lon: median(pts.map(p => p.lo)) } : null,   // bias to where you ride
-    count: (p, r) => p.kind === "road" ? outdoorSegs.filter(x => onRoad(p, x)).length : pts.filter(x => awayFrom(p, x.la, x.lo, x.la2, x.lo2) <= r).length });
+    home: outdoorSegs.length ? { lat: median(outdoorSegs.map(x => x.start_lat)), lon: median(outdoorSegs.map(x => x.start_lon)) } : null,   // bias to where you ride
+    count: (p, r) => p.kind === "road" ? outdoorSegs.filter(x => onRoad(p, x)).length : outdoorSegs.filter(x => awayFrom(p, x.start_lat, x.start_lon, x.end_lat, x.end_lon) <= r).length });
   const render = () => {
     const near = picker.places;
     const picked = placePicked("s-world"), world = near.length ? "outdoor" : picked, kind = document.getElementById("s-kind").value,
@@ -1097,7 +1101,7 @@ function climbProfile(s, best) {
   });
   const step = Math.max(1, Math.ceil(recs.length / 600));
   const idx = recs.map((_, i) => i).filter(i => i % step === 0 || i === recs.length - 1);
-  const dk = imperial ? 1 / 1609.344 : 1 / 1000, ak = imperial ? 3.28084 : 1;
+  const { dk, ak } = profileUnits();
   // Colour by the average gradient of each stretch (about 1/50 of the climb), so it reads as bands, not noise.
   const band = Math.max(100, len / 50), bandG = d => {
     const a = Math.floor(d / band) * band, b = Math.min(len, a + band);
@@ -1261,7 +1265,7 @@ async function brouterLeg(a, b, profile) {
     + `&profile=${profile}&alternativeidx=0&format=geojson`;
   // The router on this Mac first; brouter.de while it's being set up or fetching this area's map data.
   let text = await fetch("/api/brouter?" + params).then(r => r.text()).catch(() => "");
-  if (text.startsWith("{") && !text.includes('"fallback"')) return legCache[key] = parseLeg(text);
+  if (text.startsWith("{") && !text.includes('"fallback"')) { planStatus(""); return legCache[key] = parseLeg(text); }
   try { planStatus(JSON.parse(text).status || ""); } catch { planStatus(""); }
   const url = "https://brouter.de/brouter?" + params;
   text = "";
@@ -1309,12 +1313,16 @@ function planPage() {
     <div class="toolbar">
       <input id="pl-name" placeholder="Route name" size="26" value="${esc(plan.name)}">
       <button id="pl-save">Save</button>
-      <select id="pl-open"><option value="">Saved routes…</option></select>
-      <button id="pl-reveal" title="Show the route's .gpx file in Finder, to import into Garmin Connect as a course">Show GPX in Finder</button>
-      <button id="pl-delete">Delete</button>
       <span class="muted" id="pl-msg"></span>
     </div>
-    <div id="map" class="map plan-map"></div>
+    <div class="plan-wrap">
+      <div id="map" class="map plan-map"></div>
+      <div class="panel plan-routes">
+        <h2>Saved routes</h2>
+        <div id="pl-list"></div>
+        <p class="muted small">Saved as GPX files in Documents › Rides › Routes, ready to import into Garmin Connect as a course.</p>
+      </div>
+    </div>
     <div class="panel plan-profile">
       <div class="readout" id="pl-readout">Add two points to see the route's elevation profile.</div>
       <div class="chart"><canvas id="pl-chart"></canvas></div>
@@ -1323,10 +1331,10 @@ function planPage() {
   map = L.map(document.getElementById("map"), { zoomSnap: 0.5, wheelPxPerZoomLevel: 40 });
   greyTiles().addTo(map);
   const hp = map.createPane("hover"); hp.style.zIndex = 650; hp.style.pointerEvents = "none";
-  const home = q1("SELECT avg(start_lat) lat, avg(start_lon) lon FROM (SELECT start_lat, start_lon FROM activities WHERE world = 'outdoor' AND start_lat IS NOT NULL ORDER BY start_ts DESC LIMIT 200)");
+  const home = homeArea();
   if (plan.points.length) map.fitBounds(L.latLngBounds(plan.points.map(p => [p.lat, p.lon])), { padding: [40, 40], maxZoom: 14 });
-  else if (home?.lat != null) map.setView([home.lat, home.lon], 12);
-  else map.setView([40.7, -74], 10);
+  else if (home) map.setView([home.lat, home.lon], 12);
+  else map.setView([30, 0], 2);
 
   const lineLayer = L.layerGroup().addTo(map), pinLayer = L.layerGroup().addTo(map);
   let chart = null, dot = null, profilePts = [], run = 0, routed = null;
@@ -1401,8 +1409,9 @@ function planPage() {
     stats.innerHTML = `<b>${fmt.dist(total)} ${fmt.distU()}</b> · ${fmt.elev(climb)} ${fmt.elevU()} up`;
     document.getElementById("pl-surfaces").innerHTML = Object.entries(bySurf).filter(([, m]) => m > 0).map(([kd, m]) =>
       `<span>${lineSwatch(kd)} ${WAYS[wayOf(kd)][0]}, ${SURFS[surfOf(kd)][0]}: <b>${fmt.dist(m)} ${fmt.distU()}</b> (${Math.round(100 * m / total)}%)</span>`).join("");
+    if (opts.dragging) return;   // the profile is redrawn once the point is let go
     // Elevation profile; hovering it shows the spot on the map.
-    const dk = imperial ? 1 / 1609.344 : 1 / 1000, ak = imperial ? 3.28084 : 1;
+    const { dk, ak } = profileUnits();
     const step = Math.max(1, Math.ceil(pts.length / 800));
     profilePts = pts.map((p, k) => ({ x: dist[k] * dk, y: (ele[k] ?? 0) * ak, ll: p, k })).filter((_, k) => k % step === 0 || k === pts.length - 1);
     if (chart) chart.destroy();
@@ -1435,26 +1444,58 @@ function planPage() {
   document.getElementById("pl-undo").onclick = () => { plan.points.pop(); update(); };
   document.getElementById("pl-back").onclick = () => { if (plan.points.length > 1) { plan.points.push({ ...plan.points[0] }); update(); } };
   document.getElementById("pl-clear").onclick = () => {
-    plan.points = []; plan.name = plan.saved = ""; document.getElementById("pl-name").value = ""; update(); buttons();
+    plan.points = []; plan.name = plan.saved = ""; document.getElementById("pl-name").value = ""; update(); drawList();
   };
 
   // Saved routes: a .gpx per route in ~/Documents/Rides/Routes, kept by the app's server.
   const msg = t => { document.getElementById("pl-msg").textContent = t; };
   planStatus = t => { const el = document.getElementById("pl-router"); if (el) el.textContent = t ? t + " Using brouter.de meanwhile." : ""; };
   const api = (path, body) => fetch(path, body ? { method: "POST", body: JSON.stringify(body) } : {}).then(r => r.json());
-  const buttons = () => {
-    document.getElementById("pl-reveal").disabled = document.getElementById("pl-delete").disabled = !plan.saved;
+  // The saved routes, beside the map: click one to open it; Finder and delete buttons on each.
+  let routes = [], armed = null;
+  const drawList = () => {
+    document.getElementById("pl-list").innerHTML = routes.length ? routes.map(r => `
+      <div class="plan-route${r.name === plan.saved ? " on" : ""}" data-name="${esc(r.name)}">
+        <div class="pr-name"><b>${esc(r.name)}</b><span class="muted">${r.distance_m ? fmt.dist(r.distance_m) + " " + fmt.distU() + " · " : ""}${fmt.date(r.modified)}</span></div>
+        <button class="icon" data-act="reveal" title="Show the .gpx file in Finder">⌕</button>
+        <button class="icon${armed === r.name ? " danger" : ""}" data-act="delete" title="${armed === r.name ? "Click again to delete" : "Delete"}">${armed === r.name ? "Delete?" : "×"}</button>
+      </div>`).join("") : `<p class="muted">No saved routes yet. Name a route and press Save.</p>`;
   };
-  const refreshList = async () => {
-    const list = await api("/api/routes").catch(() => []);
-    const sel = document.getElementById("pl-open");
-    sel.innerHTML = `<option value="">${list.length ? "Saved routes…" : "No saved routes yet"}</option>` + list.map(r =>
-      `<option value="${esc(r.name)}">${esc(r.name)}${r.distance_m ? ` · ${fmt.dist(r.distance_m)} ${fmt.distU()}` : ""}</option>`).join("");
+  const refreshList = async () => { routes = await api("/api/routes").catch(() => []); drawList(); };
+  const openRoute = async name => {
+    const res = await api("/api/route?name=" + encodeURIComponent(name));
+    const m = /<(?:rides|ridelog):plan>([\s\S]*?)<\/(?:rides|ridelog):plan>/.exec(res.gpx || "");
+    if (!m) { msg(res.error || "That file wasn't made here, so it can't be edited."); return; }
+    const p = JSON.parse(new DOMParser().parseFromString(`<x>${m[1]}</x>`, "text/xml").documentElement.textContent);
+    Object.assign(plan, { points: p.points, profile: p.profile || "trekking", name, saved: name });
+    document.getElementById("pl-name").value = name;
+    document.getElementById("pl-profile").value = plan.profile;
+    if (plan.points.length) map.fitBounds(L.latLngBounds(plan.points.map(q => [q.lat, q.lon])), { padding: [40, 40], maxZoom: 14 });
+    msg(""); drawList(); update();
+  };
+  document.getElementById("pl-list").onclick = async e => {
+    const row = e.target.closest(".plan-route");
+    if (!row) return;
+    const name = row.dataset.name, act = e.target.closest("button")?.dataset.act;
+    if (act === "reveal") return api("/api/route/reveal", { name });
+    if (act === "delete") {
+      if (armed !== name) {   // a second click deletes (the app has no pop-up dialogs)
+        armed = name; drawList();
+        setTimeout(() => { if (armed === name) { armed = null; drawList(); } }, 4000);
+        return;
+      }
+      armed = null;
+      await api("/api/route/delete", { name });
+      if (plan.saved === name) { plan.saved = ""; save(); }   // it stays on the map, unsaved
+      msg(`Deleted "${name}".`);
+      return refreshList();
+    }
+    openRoute(name);
   };
   const xmlEsc = t => String(t).replace(/[<>&"]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
   const gpx = name => `<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="Rides" xmlns="http://www.topografix.com/GPX/1/1" xmlns:ridelog="https://github.com/ridelog">
-<metadata><name>${xmlEsc(name)}</name><extensions><ridelog:distance>${routed.total.toFixed(0)}</ridelog:distance><ridelog:plan>${xmlEsc(JSON.stringify({ points: plan.points, profile: plan.profile }))}</ridelog:plan></extensions></metadata>
+<gpx version="1.1" creator="Rides" xmlns="http://www.topografix.com/GPX/1/1" xmlns:rides="https://github.com/icypools/rides">
+<metadata><name>${xmlEsc(name)}</name><extensions><rides:distance>${routed.total.toFixed(0)}</rides:distance><rides:plan>${xmlEsc(JSON.stringify({ points: plan.points, profile: plan.profile }))}</rides:plan></extensions></metadata>
 <trk><name>${xmlEsc(name)}</name><trkseg>
 ${routed.pts.map((p, k) => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(6)}">${routed.ele[k] != null ? `<ele>${(+routed.ele[k]).toFixed(1)}</ele>` : ""}</trkpt>`).join("\n")}
 </trkseg></trk>
@@ -1465,40 +1506,17 @@ ${routed.pts.map((p, k) => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(
     const name = document.getElementById("pl-name").value.trim();
     if (!name) { msg("Give the route a name first."); document.getElementById("pl-name").focus(); return; }
     if (!routed) { msg("Add at least two points first."); return; }
-    const res = await api("/api/route/save", { name, old: plan.saved, gpx: gpx(name) }).catch(e => ({ error: e.message }));
-    if (!res.ok) { msg(res.error && /404|JSON/.test(res.error) ? "Quit and reopen Rides to turn on saving routes." : "Couldn't save: " + (res.error || "unknown error")); return; }
-    plan.name = plan.saved = name; save(); buttons();
-    msg(`Saved to Documents › Rides › Routes.`);
+    // Saving under the open route's name updates it; any other name makes a new route, never
+    // replacing a different one.
+    if (name !== plan.saved && routes.some(r => r.name.toLowerCase() === name.toLowerCase())) {
+      msg(`There's already a route called "${name}". Pick another name.`); return;
+    }
+    const res = await api("/api/route/save", { name, gpx: gpx(name) }).catch(e => ({ error: e.message }));
+    if (!res.ok) { msg("Couldn't save: " + (res.error || "unknown error")); return; }
+    plan.name = plan.saved = name; save();
+    msg("Saved.");
     refreshList();
   };
-  document.getElementById("pl-open").oninput = async e => {
-    const name = e.target.value;
-    if (!name) return;
-    const res = await api("/api/route?name=" + encodeURIComponent(name));
-    const m = /<ridelog:plan>([\s\S]*?)<\/ridelog:plan>/.exec(res.gpx || "");
-    if (!m) { msg(res.error || "That file wasn't made here, so it can't be edited."); return; }
-    const p = JSON.parse(new DOMParser().parseFromString(`<x>${m[1]}</x>`, "text/xml").documentElement.textContent);
-    Object.assign(plan, { points: p.points, profile: p.profile || "trekking", name, saved: name });
-    document.getElementById("pl-name").value = name;
-    document.getElementById("pl-profile").value = plan.profile;
-    e.target.value = "";
-    if (plan.points.length) map.fitBounds(L.latLngBounds(plan.points.map(q => [q.lat, q.lon])), { padding: [40, 40], maxZoom: 14 });
-    msg(""); buttons(); update();
-  };
-  document.getElementById("pl-reveal").onclick = () => api("/api/route/reveal", { name: plan.saved });
-  let armed = null;
-  document.getElementById("pl-delete").onclick = async e => {
-    const btn = e.currentTarget;
-    if (!armed) {   // a second click within a few seconds deletes (the app has no pop-up dialogs)
-      btn.textContent = "Click again to delete"; btn.classList.add("danger");
-      armed = setTimeout(() => { armed = null; btn.textContent = "Delete"; btn.classList.remove("danger"); }, 4000);
-      return;
-    }
-    clearTimeout(armed); armed = null; btn.textContent = "Delete"; btn.classList.remove("danger");
-    await api("/api/route/delete", { name: plan.saved });
-    msg(`Deleted "${plan.saved}". The route is still on the map until you start a new one.`);
-    plan.saved = ""; save(); buttons(); refreshList();
-  };
-  buttons(); refreshList();
+  refreshList();
   update();
 }

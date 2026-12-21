@@ -197,8 +197,8 @@ def detect_kicks(tr):
         length, gain = (b - a) * GRID_M, alt[b] - alt[a]
         if KICK_MIN_LEN <= length <= KICK_MAX_LEN and gain >= KICK_MIN_GAIN and 100 * gain / length >= KICK_MIN_GRADE:
             out.append(("climb", grid[a], grid[b]))
-            # A long kick with a much steeper bit inside (a local road:
-            # 770 m at 7%, with 300 m at 10% in it): the steep bit is a kick of its own.
+            # A long kick with a much steeper bit inside (say 770 m at 7%, with 300 m at 10% in it):
+            # the steep bit is a kick of its own.
             core = steep_core(alt, a, b, 100 * gain / length + KICK_CORE_EXTRA)
             if core:
                 out.append(("climb", grid[core[0]], grid[core[1]]))
@@ -421,7 +421,7 @@ def prune(segs):
 
 
 def check_overlaps(con):
-    """Report pairs of segments that still share most of their road (kicks inside climbs excepted)."""
+    """Report pairs of segments that still share most of their road ."""
     rows = con.execute("SELECT id, name, kind, world, distance_m, avg_grade, polyline FROM segments").fetchall()
     segs = [dict(id=r[0], name=r[1], kind=r[2], world=r[3], distance_m=r[4], avg_grade=r[5], polyline=json.loads(r[6]))
             for r in rows]
@@ -435,8 +435,7 @@ def check_overlaps(con):
             sh = shared_m(a, b)
             if not sh:
                 continue
-            short, long_ = sorted((a, b), key=lambda s: s["distance_m"])
-            if sh / long_["distance_m"] >= 0.8:
+            if sh / max(a["distance_m"], b["distance_m"]) >= 0.8:
                 out.append((a["name"], b["name"], "same stretch"))
     return out
 
@@ -477,15 +476,18 @@ def classify(detected, grade):
     return "sprint" if detected == "sprint" else "flat"
 
 
+def gain_net(a, k=5):
+    """(gain, net) in metres of altitudes a, smoothed over k points."""
+    k = min(k, len(a))
+    sm = np.convolve(np.pad(a, (k // 2, k - 1 - k // 2), mode="edge"), np.ones(k) / k, mode="valid")
+    return float(np.clip(np.diff(sm), 0, None).sum()), float(sm[-1] - sm[0])
+
+
 def seg_from(tr, i0, i1, kind, origin, name=None):
     alts = tr.alt[i0:i1 + 1]
     gain = net = None
     if not np.isnan(alts).all():
-        a = alts[~np.isnan(alts)]
-        k = min(5, len(a))
-        sm = np.convolve(np.pad(a, (k // 2, k - 1 - k // 2), mode="edge"), np.ones(k) / k, mode="valid")
-        gain = float(np.clip(np.diff(sm), 0, None).sum())
-        net = float(sm[-1] - sm[0])
+        gain, net = gain_net(alts[~np.isnan(alts)])
     length = float(tr.d[i1] - tr.d[i0])
     grade = 100 * net / length if net is not None and length else None
     if origin == "auto":
@@ -502,11 +504,7 @@ def effort_alt(tr, e, k=5):
     i0, i1 = int(np.searchsorted(tr.t, e["start_t"])), int(np.searchsorted(tr.t, e["end_t"]))
     a = tr.alt[i0:i1 + 1]
     a = a[~np.isnan(a)]
-    if len(a) < 3:
-        return None
-    k = min(k, len(a))
-    sm = np.convolve(np.pad(a, (k // 2, k - 1 - k // 2), mode="edge"), np.ones(k) / k, mode="valid")
-    return float(np.clip(np.diff(sm), 0, None).sum()), float(sm[-1] - sm[0])
+    return gain_net(a, k) if len(a) >= 3 else None
 
 
 def consensus(seg, efforts, by_aid):
@@ -533,7 +531,6 @@ def place_name(seg, efforts, titles, lookup):
     kind = seg["kind"]
     if seg["world"] != "outdoor":
         import collections
-        import re
         world = seg["world"].replace("-", " ").title()
         routes = collections.Counter()
         for e in efforts:
