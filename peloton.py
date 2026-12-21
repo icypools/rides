@@ -68,6 +68,21 @@ def has_login():
     return bool(_keychain(TOKEN_SERVICE) or _keychain(LOGIN_SERVICE))
 
 
+def sign_in(email, password):
+    """Sign in from the app's Import page. Only the renewable token Peloton gives back is kept
+    (in the Keychain); the password is used once and not saved."""
+    d = _post(TOKEN_URL, {"grant_type": "password", "client_id": CLIENT_ID,
+                          "scope": "openid offline_access", "username": email, "password": password})
+    if not d.get("refresh_token"):
+        raise PelotonError("Peloton signed you in but gave no token to keep.")
+    _save_token(d["refresh_token"])
+
+
+def sign_out():
+    for service in (TOKEN_SERVICE, LOGIN_SERVICE):
+        subprocess.run(["security", "delete-generic-password", "-s", service], capture_output=True)
+
+
 def _post(url, body):
     req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
                                  headers={"Content-Type": "application/json"})

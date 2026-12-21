@@ -194,6 +194,14 @@ async function checkGarmin() {
 // link to Garmin's key page and a box to paste the new key into.
 function keyNotice(r) {
   const el = document.getElementById("key-notice");
+  if (r.no_key) {
+    el.innerHTML = `<b>No Garmin API key yet, so rides from Garmin and Zwift can't come in.</b>
+      <a href="#/import">Add one on the Import page.</a>`;
+    el.dataset.noKey = "1";   // shown on every page but Import (see route)
+    el.hidden = location.hash.startsWith("#/import");
+    return;
+  }
+  delete el.dataset.noKey;
   const days = r.key_days_left;
   if (!r.key_expired && !(days <= 21)) { el.hidden = true; return; }
   const when = r.key_expires ? new Date(r.key_expires + "T12:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "";
@@ -253,11 +261,14 @@ function route() {
   const h = location.hash.replace(/^#\/?/, "").split("/");
   document.querySelectorAll("nav a").forEach(a => a.classList.toggle("on",
     a.dataset.nav === (h[0] === "ride" || h[0] === "" || h[0] === "rides" ? "rides" : h[0] === "segment" ? "segments" : h[0])));
+  const kn = document.getElementById("key-notice");
+  if (kn.dataset.noKey) kn.hidden = h[0] === "import";
   if (h[0] === "ride") return ridePage(+h[1]);
   if (h[0] === "trends") return trendsPage();
   if (h[0] === "segments") return segmentsPage();
   if (h[0] === "segment") return segmentPage(+h[1]);
   if (h[0] === "plan") return planPage();
+  if (h[0] === "import") return importPage();
   if (h[0] === "rides" && h[1] && h[2]) return ridesPage(+h[1], +h[2]);
   ridesPage();
 }
@@ -1585,4 +1596,193 @@ ${routed.pts.map((p, k) => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(
   };
   refreshList();
   update();
+}
+
+// Import: where rides come from (Garmin, Zwift, Peloton), with a button for each and what to do first.
+const longDate = iso => new Date(iso + "T12:00").toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+const post = async (path, body) => (await fetch(path, { method: "POST", body: body instanceof Blob || typeof body === "string" ? body : JSON.stringify(body ?? {}) })).json();
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : word.endsWith("s") ? "es" : "s"}`;
+
+function importResult(c = {}) {
+  const parts = [];
+  if (c.imported) parts.push(`added ${plural(c.imported, "ride")}`);
+  if (c["new class"]) parts.push(`added ${plural(c["new class"], "new class")}`);
+  if (c["streams added"]) parts.push(`second-by-second data for ${plural(c["streams added"], "class")}`);
+  const already = (c.known || 0) + (c.duplicate || 0);
+  if (already) parts.push(`${already} ${already === 1 ? "was" : "were"} already here`);
+  if (c.skipped || c["skipped (not cycling)"]) parts.push(`${(c.skipped || 0) + (c["skipped (not cycling)"] || 0)} skipped (not rides)`);
+  if (c.error) parts.push(`${c.error} couldn't be read`);
+  const text = parts.join(", ") || "nothing new";
+  return text[0].toUpperCase() + text.slice(1) + ".";
+}
+
+async function importPage(note) {
+  const app = document.getElementById("app");
+  app.innerHTML = `<h1>Import</h1><p class="muted">Loading…</p>`;
+  let st;
+  try { st = await post("api/import/status"); } catch { st = null; }
+  if (!st || st.ok === false) {
+    app.innerHTML = `<h1>Import</h1><p class="muted">Importing works in the Rides app.</p>`;
+    return;
+  }
+  const n = src => st.rides[src] || 0;
+  const g = st.garmin, pel = st.peloton;
+  const soon = g.has_key && g.days_left <= 21;
+  app.innerHTML = `
+    <h1>Import</h1>
+    <p class="muted">Rides come in by themselves each time the app opens (and with Cmd-R) from Garmin and Peloton once they're set up here. Rides already in Rides are never added twice.</p>
+    <div class="imp-grid">
+      <section class="panel imp">
+        <h2>Garmin Connect <span class="pill ${g.has_key && !soon ? "ok" : "warn"}">${g.has_key ? (soon ? "Key expiring" : "Connected") : "Not set up"}</span></h2>
+        <p class="muted">${plural(n("garmin"), "ride")} from Garmin.</p>
+        ${g.has_key ? `
+          <p>Your API key is good until <b>${longDate(g.expires)}</b>${g.days_left >= 0 ? ` (${plural(g.days_left, "day")})` : ""}.</p>
+          <p><button id="g-check" class="primary">Check for new rides now</button> <button id="g-replace">Replace key…</button></p>` : `
+          <p>Rides needs a Garmin Personal API key to bring in your rides.</p>`}
+        <ol id="g-steps" class="imp-steps" ${g.has_key ? "hidden" : ""}>
+          <li>Open <a href="${esc(g.key_page)}" target="_blank">Garmin's API key page</a> and sign in.</li>
+          <li>Create a key (it can last up to a year) and copy it.</li>
+          <li>Paste it here: <input id="g-key" type="password" placeholder="API key" size="24"> <button id="g-save" class="primary">Save key</button></li>
+        </ol>
+        <p id="g-msg" class="imp-msg"></p>
+      </section>
+
+      <section class="panel imp">
+        <h2>Zwift <span class="pill ${g.has_key ? "ok" : "warn"}">${g.has_key ? "Through Garmin" : "Needs Garmin"}</span></h2>
+        <p class="muted">${plural(n("zwift"), "ride")} from Zwift.</p>
+        <p><b>Easiest:</b> link Zwift to Garmin Connect once (in Zwift: Settings › Connections › Garmin Connect). Every Zwift ride then comes in with your Garmin rides${g.has_key ? "" : ", once the Garmin key is set up"}.</p>
+        ${st.zwift.folder ? `<p>Zwift also keeps every ride on this Mac, in Documents › Zwift › Activities.</p>
+          <p><button id="z-folder" class="primary">Import from Zwift's folder</button> <button class="pick">Choose .fit files…</button></p>` : `
+          <p>Or bring in .fit files you've downloaded from Zwift: <button class="pick">Choose .fit files…</button></p>`}
+        <p id="z-msg" class="imp-msg"></p>
+      </section>
+
+      <section class="panel imp">
+        <h2>Peloton <span class="pill ${pel.signed_in ? "ok" : "warn"}">${pel.signed_in ? "Signed in" : "Not signed in"}</span></h2>
+        <p class="muted">${plural(n("peloton"), "class")} from Peloton.</p>
+        ${pel.signed_in ? `
+          <p>New classes come in, second by second, each time the app checks.</p>
+          <p><button id="p-sync" class="primary">Get new classes now</button> <button id="p-out">Sign out</button></p>` : `
+          <p>Sign in to bring in your classes with their second-by-second power, cadence and heart rate.</p>
+          <form id="p-form" class="imp-form">
+            <input id="p-email" type="email" placeholder="Peloton email" autocomplete="username">
+            <input id="p-pass" type="password" placeholder="Password" autocomplete="current-password">
+            <button class="primary">Sign in</button>
+          </form>
+          <p class="muted small">Your password is used once to sign in and isn't saved. Rides keeps only the token Peloton gives back, in your Mac's Keychain.</p>`}
+        <h3>Older classes</h3>
+        <ol class="imp-steps">
+          <li>On onepeloton.com, open your profile › Workouts › Download Workouts.</li>
+          <li><button id="p-csv">Choose the workouts CSV…</button>${pel.csv ? ` <span class="muted">Last imported ${longDate(pel.csv)}.</span>` : ""}</li>
+        </ol>
+        <p id="p-msg" class="imp-msg"></p>
+      </section>
+
+      <section class="panel imp">
+        <h2>Other files</h2>
+        <p>.fit files from any bike computer, or another ride site's export: .fit, .fit.gz, or a .zip of them.</p>
+        <p><button class="pick primary">Choose files…</button></p>
+        <p id="f-msg" class="imp-msg"></p>
+      </section>
+    </div>
+    <input id="imp-files" type="file" multiple accept=".fit,.gz,.zip" hidden>
+    <input id="imp-csv" type="file" accept=".csv" hidden>`;
+
+  const $ = id => document.getElementById(id);
+  const msg = (id, text, kind = "") => { const el = $(id); el.textContent = text; el.className = "imp-msg " + kind; };
+  const busy = (btn, on) => { if (btn) btn.disabled = on; };
+  // After an import, load the new rides and redraw the page (its counts), keeping the result line.
+  const reload = async (id, text) => { db = await fetchDb(); if (location.hash.startsWith("#/import")) importPage({ id, text }); };
+
+  // Garmin
+  if ($("g-replace")) $("g-replace").onclick = () => { $("g-steps").hidden = false; $("g-key").focus(); };
+  if ($("g-check")) $("g-check").onclick = () => checkGarmin();
+  $("g-save").onclick = async () => {
+    const key = $("g-key").value.trim();
+    if (!key) return $("g-key").focus();
+    msg("g-msg", "Checking the key with Garmin…");
+    busy($("g-save"), true);
+    const r = await post("api/key", { key });
+    busy($("g-save"), false);
+    if (!r.ok) return msg("g-msg", r.error, "error");
+    const kn = document.getElementById("key-notice");
+    delete kn.dataset.noKey;
+    kn.hidden = true;
+    say(`Garmin key saved. It's good until ${longDate(r.key_expires)}.`, "ok");
+    setTimeout(() => say(""), 8000);
+    await checkGarmin();
+    importPage();
+  };
+
+  // Files (Zwift and anything else): send each one, then import them together.
+  let fileMsg = "f-msg";
+  document.querySelectorAll(".pick").forEach(b => b.onclick = () => {
+    fileMsg = b.closest("section").querySelector(".imp-msg").id;
+    $("imp-files").click();
+  });
+  $("imp-files").onchange = async e => {
+    const files = [...e.target.files];
+    e.target.value = "";
+    if (!files.length) return;
+    const batch = String(Date.now());
+    try {
+      let fit = 0;
+      for (const [i, f] of files.entries()) {
+        msg(fileMsg, `Reading ${i + 1} of ${files.length}…`);
+        const r = await post(`api/import/file?batch=${batch}&name=${encodeURIComponent(f.name)}`, f);
+        if (!r.ok) throw new Error(r.error);
+        fit += r.fit;
+      }
+      if (!fit) return msg(fileMsg, "No .fit files in what you picked.", "error");
+      msg(fileMsg, `Importing ${plural(fit, "ride file")}…`);
+      const r = await post("api/import/run", { batch });
+      if (!r.ok) throw new Error(r.error);
+      msg(fileMsg, importResult(r.counts), "ok");
+      if (r.counts.imported) await reload(fileMsg, importResult(r.counts));
+    } catch (err) { msg(fileMsg, "Import failed: " + err.message, "error"); }
+  };
+  if ($("z-folder")) $("z-folder").onclick = async () => {
+    msg("z-msg", "Importing from Zwift's folder…");
+    busy($("z-folder"), true);
+    const r = await post("api/import/zwift-folder");
+    busy($("z-folder"), false);
+    if (!r.ok) return msg("z-msg", r.error, "error");
+    msg("z-msg", importResult(r.counts), "ok");
+    if (r.counts.imported) await reload("z-msg", importResult(r.counts));
+  };
+
+  // Peloton
+  if ($("p-form")) $("p-form").onsubmit = async e => {
+    e.preventDefault();
+    const email = $("p-email").value.trim(), password = $("p-pass").value;
+    if (!email || !password) return;
+    msg("p-msg", "Signing in to Peloton…");
+    const r = await post("api/import/peloton-login", { email, password });
+    $("p-pass").value = "";
+    if (!r.ok) return msg("p-msg", r.error, "error");
+    await importPage();
+    $("p-sync").click();
+  };
+  if ($("p-out")) $("p-out").onclick = async () => { await post("api/import/peloton-logout"); importPage(); };
+  if ($("p-sync")) $("p-sync").onclick = async () => {
+    msg("p-msg", "Getting your Peloton classes… (the first time takes a few minutes)");
+    busy($("p-sync"), true);
+    const r = await post("api/import/peloton-sync");
+    busy($("p-sync"), false);
+    if (!r.ok) return msg("p-msg", r.error, "error");
+    msg("p-msg", importResult(r.counts), "ok");
+    if (r.counts["new class"] || r.counts["streams added"]) await reload("p-msg", importResult(r.counts));
+  };
+  $("p-csv").onclick = () => $("imp-csv").click();
+  $("imp-csv").onchange = async e => {
+    const f = e.target.files[0];
+    e.target.value = "";
+    if (!f) return;
+    msg("p-msg", "Importing the workouts CSV…");
+    const r = await post("api/import/peloton-csv", f);
+    if (!r.ok) return msg("p-msg", "Import failed: " + r.error, "error");
+    msg("p-msg", importResult(r.counts), "ok");
+    if (r.counts.imported) await reload("p-msg", importResult(r.counts));
+  };
+  if (note && $(note.id)) msg(note.id, note.text, "ok");
 }

@@ -72,6 +72,10 @@ def save_key(key):
     return _record_expiry(_fingerprint(key), datetime.date.today() + datetime.timedelta(days=KEY_LIFE_DAYS))
 
 
+def has_key():
+    return bool(os.environ.get("GARMIN_PERSONAL_API_KEY") or (KEY_FILE.exists() and KEY_FILE.read_text().strip()))
+
+
 def api_key():
     key = os.environ.get("GARMIN_PERSONAL_API_KEY")
     if not key and KEY_FILE.exists():

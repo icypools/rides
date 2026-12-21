@@ -1258,6 +1258,13 @@ def import_paths(paths, quick=False):
     # Oldest first, Zwift before Garmin on ties, so a Zwift original wins over its Garmin copy.
     files.sort(key=lambda f: (f.name[:10], "zwift" not in str(f).lower()))
     con = connect()
+    try:
+        return _import_files(con, files, titles, quick)
+    finally:
+        con.close()   # also after an error, so a half-done import doesn't keep the database locked
+
+
+def _import_files(con, files, titles, quick):
     newest_before = con.execute("SELECT coalesce(max(id), 0) FROM activities").fetchone()[0]
     counts = {}
     for i, f in enumerate(files, 1):
@@ -1309,6 +1316,71 @@ def sync_new(since=None, quick=False):
     con.commit()
     con.close()
     return added
+
+
+# The app's Import page: where each kind of ride comes from, and importing files you pick.
+ZWIFT_FOLDER = Path.home() / "Documents" / "Zwift" / "Activities"   # Zwift on this Mac saves each ride here
+INCOMING = APP_DIR / "incoming"   # files sent from the Import page, until they're imported
+
+
+def import_status():
+    import garmin
+    import peloton
+    con = connect()
+    by_source = dict(con.execute("SELECT source, count(*) FROM activities GROUP BY source").fetchall())
+    con.close()
+    g = {"has_key": garmin.has_key(), "key_page": garmin.KEY_PAGE}
+    if g["has_key"]:
+        when = garmin.key_expiry()
+        g.update(expires=when.isoformat(), days_left=(when - dt.date.today()).days)
+    return {"garmin": g, "rides": by_source,
+            "peloton": {"signed_in": peloton.has_login(),
+                        "csv": dt.date.fromtimestamp(PELOTON_CSV.stat().st_mtime).isoformat() if PELOTON_CSV.exists() else None},
+            "zwift": {"folder": str(ZWIFT_FOLDER) if ZWIFT_FOLDER.is_dir() else None}}
+
+
+def _batch_dir(batch):
+    if not re.fullmatch(r"\d{1,20}", str(batch)):
+        raise ValueError("bad batch")
+    return INCOMING / str(batch)
+
+
+def save_upload(batch, name, data):
+    """Keep one file sent from the Import page: a .fit, a .fit.gz, or a .zip of them (an export
+    from Garmin or another ride site)."""
+    import gzip
+    import io
+    import zipfile
+    d = _batch_dir(batch)
+    d.mkdir(parents=True, exist_ok=True)
+    name = Path(name).name
+    def put(n, b):
+        n = Path(n).name
+        if n.lower().endswith(".fit.gz"):
+            n, b = n[:-3], gzip.decompress(b)
+        if n.lower().endswith(".fit"):
+            out = d / n
+            if out.exists():
+                out = d / f"{out.stem}_{len(list(d.iterdir()))}.fit"
+            out.write_bytes(b)
+            return 1
+        return 0
+    if name.lower().endswith(".zip"):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            return sum(put(i.filename, z.read(i)) for i in z.infolist() if not i.is_dir())
+    return put(name, data)
+
+
+def import_batch(batch):
+    import shutil
+    d = _batch_dir(batch)
+    try:
+        counts = import_paths([d], quick=True) if d.exists() else {}
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    if counts.get("imported"):
+        rebuild_in_background()
+    return counts
 
 
 def cmd_import(args):
@@ -1490,7 +1562,7 @@ def cmd_open(args, window=False):
                 import garmin
                 with sync_lock:
                     try:
-                        added = sync_new(quick=True)
+                        added = sync_new(quick=True) if garmin.has_key() else 0
                         if added:
                             rebuild_in_background()
                         import peloton
@@ -1500,18 +1572,66 @@ def cmd_open(args, window=False):
                                 added += c.get("new class", 0)
                             except Exception as e:   # Peloton trouble shouldn't stop the Garmin sync
                                 print("peloton sync failed:", e)
-                        when = garmin.key_expiry()
                         c = connect()
                         n, newest = c.execute("SELECT count(*), max(start_ts) FROM activities").fetchone()
                         c.close()
-                        return self.reply(200, {"added": added, "rides": n, "newest": newest, "key_expires": when.isoformat(),
-                                                "key_days_left": (when - dt.date.today()).days,
-                                                "key_page": garmin.KEY_PAGE})
+                        out = {"added": added, "rides": n, "newest": newest, "key_page": garmin.KEY_PAGE,
+                               "no_key": not garmin.has_key()}
+                        if garmin.has_key():
+                            when = garmin.key_expiry()
+                            out.update(key_expires=when.isoformat(), key_days_left=(when - dt.date.today()).days)
+                        return self.reply(200, out)
                     except garmin.GarminError as e:
                         return self.reply(200, {"added": 0, "error": str(e), "key_expired": e.expired,
                                                 "key_page": garmin.KEY_PAGE})
                     except Exception as e:
                         return self.reply(200, {"added": 0, "error": f"Sync failed: {e}"})
+            if self.path.startswith("/api/import/"):   # the Import page
+                import urllib.parse
+                import peloton
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                n = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(n)
+                route_ = urllib.parse.urlparse(self.path).path.removeprefix("/api/import/")
+                try:
+                    if route_ == "status":
+                        return self.reply(200, import_status())
+                    if route_ == "file":   # one file; "run" imports them all once they're here
+                        return self.reply(200, {"ok": True, "fit": save_upload(qs["batch"][0], qs["name"][0], raw)})
+                    if route_ == "run":
+                        with sync_lock:
+                            return self.reply(200, {"ok": True, "counts": import_batch(json.loads(raw)["batch"])})
+                    if route_ == "zwift-folder":
+                        with sync_lock:
+                            counts = import_paths([ZWIFT_FOLDER], quick=True)
+                        if counts.get("imported"):
+                            rebuild_in_background()
+                        return self.reply(200, {"ok": True, "counts": counts})
+                    if route_ == "peloton-csv":
+                        import tempfile
+                        with tempfile.TemporaryDirectory() as tmp, sync_lock:
+                            f = Path(tmp) / "workouts.csv"
+                            f.write_bytes(raw)
+                            return self.reply(200, {"ok": True, "counts": import_peloton(f)})
+                    if route_ == "peloton-login":
+                        body = json.loads(raw)
+                        try:
+                            peloton.sign_in(body["email"].strip(), body["password"])
+                        except peloton.PelotonError as e:
+                            bad = "HTTP 401" in str(e) or "HTTP 400" in str(e) or "HTTP 403" in str(e)
+                            return self.reply(200, {"ok": False, "error": "Peloton didn't accept that email and password."
+                                                    if bad else str(e)})
+                        return self.reply(200, {"ok": True})
+                    if route_ == "peloton-logout":
+                        peloton.sign_out()
+                        return self.reply(200, {"ok": True})
+                    if route_ == "peloton-sync":
+                        with sync_lock:
+                            c, _ = import_peloton_streams()
+                        return self.reply(200, {"ok": True, "counts": c})
+                except Exception as e:
+                    return self.reply(200, {"ok": False, "error": str(e)})
+                return self.reply(404)
             if self.path.startswith("/api/route"):   # save, delete or show a planned route
                 n = int(self.headers.get("Content-Length") or 0)
                 body = json.loads(self.rfile.read(n) or b"{}")

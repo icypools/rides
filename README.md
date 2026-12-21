@@ -47,6 +47,11 @@ recognised by the shape of their elevation profile and named after the climb.
 **Peloton.** Classes come from Peloton's workout export and, second by second, from the API
 Peloton's own website uses (see [Peloton](#peloton)).
 
+**Import page.** One place to set up where rides come from: the Garmin key (with the steps to
+make one, and a notice on every page while it's missing), Zwift (through Garmin, from Zwift's
+folder on this Mac, or .fit files you pick), Peloton sign-in and its workouts CSV, and any other
+.fit, .fit.gz or .zip export. Each shows how many rides came from it.
+
 **Units.** Miles and feet or kilometres and metres, from the button at the top right.
 
 **Maps** are OpenStreetMap, shown in grey so routes stand out. Map tiles are greyed once by the
@@ -60,8 +65,8 @@ python3 -m venv .venv
 ./make-app.sh        # builds ~/Applications/Rides.app (needs Xcode's command line tools)
 ```
 
-Save a Garmin Personal API key (create one at
-<https://connect.garmin.com/app/settings/personalApiToken>) to
+Then open the app's Import page and paste a Garmin Personal API key (create one at
+<https://connect.garmin.com/app/settings/personalApiToken>); it is saved to
 `~/.config/garmin/connect-personal-api-key` (`chmod 600`). Keys last at most a year and the API
 doesn't report the expiry date, so the app records it the first time it sees a key, in
 `~/.config/garmin/connect-personal-api-key.expires`. From three weeks before that date, or as soon
@@ -110,11 +115,11 @@ Re-importing a newer export adds only new classes.
 
 **Second-by-second data** (`ride.py sync-peloton`, also run by every sync in the app): `peloton.py`
 signs in to the API Peloton's own website uses (api.onepeloton.com; unofficial, so it may change)
-and downloads each class's power, cadence, resistance, speed and heart rate. Sign-in: put your
-Peloton email and password in the Keychain once with
-`security add-generic-password -s rides-peloton -a EMAIL -w`; the first run swaps them for a
-renewable token (Keychain item `rides-peloton-token`), after which the password entry can be
-deleted. Classes you deleted from Rides are not re-added.
+and downloads each class's power, cadence, resistance, speed and heart rate. Sign in on the
+Import page: the password is used once and only the renewable token Peloton gives back is kept
+(Keychain item `rides-peloton-token`). From the command line, put your email and password in the
+Keychain instead with `security add-generic-password -s rides-peloton -a EMAIL -w`; the first run
+swaps them for the token, after which the password entry can be deleted. Classes you deleted from Rides are not re-added.
 
 ## Commands
 
