@@ -31,7 +31,7 @@ route follows it live; click a point to remove it. Four routing styles: bike pat
 road bike, safest (most bike paths) and gravel. The route is coloured by road vs trail or bike path,
 and drawn solid, dashed or dotted for paved, unpaved and unknown surface, with a legend giving the
 distance of each and an elevation profile. Routes are saved as GPX files in
-`~/Documents/Rides/Routes`, ready to import into Garmin Connect as a course.
+iCloud Drive › Rides › Routes, ready to import into Garmin Connect as a course.
 
 BRouter runs on your Mac, so routes come back in a few hundred milliseconds. Nothing is downloaded
 until you plan a route: the first route sets up Java and BRouter (about 190 MB), and map data comes
@@ -89,29 +89,35 @@ them. Closing the window (or Cmd-Q) stops everything; nothing runs in between.
 
 Nothing personal is kept in this code folder.
 
-* `~/Documents/Rides/` – your rides: one flat folder of unique original .fit files, the source of
-  truth. New rides from Garmin are added here only if they are new (same file, or same start time
-  and distance). Override with `RIDES_FIT_DIR`.
-* `~/Documents/Rides/rides-backup.sqlite` – a copy of the database, refreshed after every change,
-  so iCloud has it. If the app data below is missing (new Mac), it is restored from here.
-* `~/Documents/Rides/Routes/` – planned routes, as GPX.
-* `~/Library/Application Support/Rides/` – app data: `rides.sqlite` (rebuildable from the .fit
-  files: delete it and run `ride.py import`), `titles.json` (ride names, which .fit files don't
-  carry), place names, map tiles, Peloton data and the planner's router. The live database stays
-  out of iCloud because syncing a database while it is being written can corrupt it.
+**iCloud Drive › Rides** holds everything the database is made from, as plain files, so iCloud
+keeps it safe (set `RIDES_SYNC_DIR` to use another folder; without iCloud Drive it is
+`~/Documents/Rides`):
+
+* `Activities/` – the original .fit files, one per ride. New rides are added only if they are new
+  (not the same file, or the same start time and distance).
+* `Activities/Peloton/` – `workouts.csv` and one file per class with its second-by-second data.
+* `Routes/` – planned routes, as GPX.
+* `titles.json` – ride names, which .fit files don't carry.
+* `my-segments.json` – your own named segments.
+
+**`~/Library/Application Support/Rides/`** stays on this Mac: the database (`rides.sqlite`), place
+names, map tiles and the planner's router. The database is kept out of iCloud because syncing one
+while it is being written can corrupt it. If it's missing (a new Mac), the app makes it again from
+iCloud Drive when it opens; `ride.py rebuild` does the same by hand. That takes 10 minutes or more
+if iCloud has to download the files first.
 
 ## Importing an archive of old rides
 
 `ride.py import FOLDER` adds every .fit file in a folder (for example an export from another
 ride-tracking service, with the `.fit.gz` files unpacked). Files already imported (same SHA-256)
-and rides already here are skipped; new ones are copied into `~/Documents/Rides`.
+and rides already here are skipped; new ones are copied into iCloud Drive › Rides.
 
 ## Peloton
 
 `ride.py import-peloton ~/Downloads/<name>_workouts.csv` adds cycling classes from Peloton's
 workout CSV export (Peloton profile → Workouts → Download). The CSV only has class totals, so
 these classes have no charts or map until the second-by-second data below is fetched.
-Re-importing a newer export adds only new classes.
+Re-importing a newer export adds only classes newer than the ones you have.
 
 **Second-by-second data** (`ride.py sync-peloton`, also run by every sync in the app): `peloton.py`
 signs in to the API Peloton's own website uses (api.onepeloton.com; unofficial, so it may change)
@@ -128,9 +134,10 @@ swaps them for the token, after which the password entry can be deleted. Classes
 | `ride.py serve` | What the Rides app runs: the local server plus sync, stopping with the app |
 | `ride.py open` | The same in a browser tab instead, stopping a few minutes after the tab closes |
 | `ride.py sync [--since YYYY-MM-DD]` | Download new activities from Garmin and import the new rides |
-| `ride.py import [folder or .fit ...]` | Import .fit files (default: `~/Documents/Rides`) |
+| `ride.py import [folder or .fit ...]` | Import .fit files (default: iCloud Drive › Rides) |
 | `ride.py import-peloton CSV` | Add classes from Peloton's workouts CSV export |
 | `ride.py sync-peloton` | Download second-by-second data for Peloton classes |
+| `ride.py rebuild` | Make the database again from iCloud Drive › Rides |
 | `ride.py rebuild-segments` | Recompute segments and efforts from the database |
 
 ## Database
@@ -168,7 +175,7 @@ Computed at import (and by `ride.py rebuild-segments`), in `segments.py`:
 * **Named segments** live in `segments.json`: Zwift's own KOM climbs and sprints (from the
   MIT-licensed [zwift-data](https://github.com/andipaetzold/zwift-data) package) and the Alpe du
   Zwift bends. An auto segment within 150 m of a named one is replaced by it.
-* **Your own named segments** (real roads) go in `~/Library/Application Support/Rides/my-segments.json`,
+* **Your own named segments** (real roads) go in `my-segments.json` in iCloud Drive › Rides,
   same format, so no real places end up in the repo. `"via": [lat, lon]` forces the route through
   a point; `{"hide": true, "start": …, "end": …}` removes an auto segment. Each segment page shows
   the snippet to name it.

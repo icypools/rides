@@ -7,11 +7,13 @@ Commands:
   ride.py sync [--since YYYY-MM-DD]     download new rides from Garmin's Personal API, then import
   ride.py import [FOLDER_OR_FILE ...]   add .fit files (skips files already imported, by SHA-256)
   ride.py import-peloton CSV            add classes from Peloton's workouts CSV export
+  ride.py rebuild                       make the database again from iCloud Drive › Rides
   ride.py rebuild-segments              recompute segments and efforts from the database only
 
-Your rides: one flat folder of unique original .fit files, ~/Documents/Rides
-(or RIDES_FIT_DIR). The database and ride titles are rebuildable app data in
-~/Library/Application Support/Rides. Nothing is stored in this code folder.
+Everything the database is made from (original .fit files, Peloton data, ride titles, your own
+segments, planned routes) lives in iCloud Drive › Rides (or RIDES_SYNC_DIR). The database itself
+is rebuildable, so it stays on this Mac in ~/Library/Application Support/Rides. Nothing is stored
+in this code folder.
 """
 import argparse
 import datetime as dt
@@ -29,9 +31,9 @@ import fitdecode
 import segments
 
 ROOT = Path(__file__).resolve().parent
-from paths import APP_DIR, FIT_DIR
+from paths import APP_DIR, FIT_DIR, PELOTON_DIR, ROUTES_DIR, SYNC_DIR, write_atomic
 DB_PATH = APP_DIR / "rides.sqlite"
-TITLES = APP_DIR / "titles.json"    # ride titles (not stored in .fit files), by file name
+TITLES = SYNC_DIR / "titles.json"   # ride titles (not stored in .fit files), by file name or sha256
 PORT = int(os.environ.get("RIDES_PORT", 8765))
 
 SEMI = 180.0 / 2**31
@@ -192,22 +194,13 @@ def zwift_world(lat, lon, title):
 
 
 def load_titles():
-    """Ride titles: titles.json (by file name) and an import's manifest.json (by sha256)."""
-    titles = {}
-    if TITLES.exists():
-        titles.update(json.loads(TITLES.read_text()))
-    for m in APP_DIR.rglob("manifest.json"):
-        for row in json.loads(m.read_text()):
-            if row.get("sha256") and row.get("title"):
-                titles[row["sha256"]] = row["title"]
-    return titles
+    return json.loads(TITLES.read_text()) if TITLES.exists() else {}
 
 
 def save_titles(new):
-    titles = json.loads(TITLES.read_text()) if TITLES.exists() else {}
+    titles = load_titles()
     titles.update(new)
-    APP_DIR.mkdir(parents=True, exist_ok=True)
-    TITLES.write_text(json.dumps(titles, indent=1, sort_keys=True))
+    write_atomic(TITLES, json.dumps(titles, indent=1, sort_keys=True))
 
 
 # ---------------------------------------------------------------- parsing
@@ -444,10 +437,9 @@ def grey_tile(z, x, y):
 
 # ---------------------------------------------------------------- planned routes
 
-# Routes made on the Plan page: one .gpx per route in ~/Documents/Rides/Routes (backed up by
-# iCloud, and ready to import into Garmin Connect as a course). The planner's own points and
+# Routes made on the Plan page: one .gpx per route in iCloud Drive › Rides › Routes (ready
+# to import into Garmin Connect as a course). The planner's own points and
 # settings ride along inside the file, so a route opens back up for editing.
-ROUTES_DIR = FIT_DIR / "Routes"
 
 
 def route_path(name):
@@ -888,6 +880,8 @@ def web_db():
     global _web_db_lock
     _web_db_lock = _web_db_lock or threading.Lock()
     with _web_db_lock:
+        if not DB_PATH.exists():
+            connect().close()   # no rides yet: an empty database
         if WEB_DB_PATH.exists() and WEB_DB_PATH.stat().st_mtime >= DB_PATH.stat().st_mtime:
             return WEB_DB_PATH
         tmp = WEB_DB_PATH.with_suffix(".tmp")
@@ -935,18 +929,11 @@ def rebuild_in_background():
                 print("segment rebuild failed:", e)
             finally:
                 con.close()
-            backup()
     threading.Thread(target=go, daemon=True).start()
-
-
-BACKUP_PATH = FIT_DIR / "rides-backup.sqlite"   # in ~/Documents, so iCloud keeps a copy
 
 
 def connect():
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if not DB_PATH.exists() and BACKUP_PATH.exists():  # new Mac, or app data wiped
-        print(f"restoring database from {BACKUP_PATH}")
-        DB_PATH.write_bytes(BACKUP_PATH.read_bytes())
     con = sqlite3.connect(DB_PATH, timeout=120)   # wait out a segment rebuild writing in the background
     con.execute("PRAGMA foreign_keys=OFF")
     con.executescript(SCHEMA)
@@ -960,21 +947,38 @@ def connect():
     return con
 
 
-def backup():
-    """Copy the database to ~/Documents/Rides with SQLite's backup API (a consistent copy),
-    writing to a temp name first so iCloud never syncs a half-written file."""
-    tmp = BACKUP_PATH.with_suffix(".tmp")
-    src, dst = sqlite3.connect(DB_PATH), sqlite3.connect(tmp)
-    with dst:
-        src.backup(dst)
-    src.close(); dst.close()
-    os.replace(tmp, BACKUP_PATH)
-    print(f"backed up to {BACKUP_PATH}")
+def rebuild_db():
+    """Make the database again from iCloud Drive › Rides alone: every .fit file, then Peloton's
+    CSV and saved classes, then segments. Built under a temporary name and swapped in at the end,
+    so the app never sees half a database."""
+    global DB_PATH
+    from concurrent.futures import ThreadPoolExecutor
+    # iCloud may have removed files from this Mac to save space, and brings each one back when it's
+    # read. One at a time that's slow, so ask for them together. No connection: this fails, and
+    # nothing is built from half your rides.
+    with ThreadPoolExecutor(16) as pool:
+        list(pool.map(lambda p: len(p.read_bytes()), [*FIT_DIR.glob("*.fit"), *PELOTON_DIR.glob("*.json")]))
+    final = DB_PATH
+    tmp = final.with_name("rebuilding.sqlite")
+    tmp.unlink(missing_ok=True)
+    DB_PATH = tmp
+    try:
+        import_paths([FIT_DIR])
+        if PELOTON_CSV.exists():
+            import_peloton(PELOTON_CSV)
+        import_peloton_streams(download=False)
+        con = connect()
+        con.execute("VACUUM")
+        con.close()
+    finally:
+        DB_PATH = final
+    os.replace(tmp, final)
+    print(f"rebuilt {final}")
 
 
 # ---------------------------------------------------------------- Peloton
 
-PELOTON_CSV = APP_DIR / "peloton-workouts.csv"
+PELOTON_CSV = PELOTON_DIR / "workouts.csv"
 ZONES = {"UTC": 0, "GMT": 0, "EST": -5, "EDT": -4, "CST": -6, "CDT": -5, "MST": -7, "MDT": -6,
          "PST": -8, "PDT": -7}
 
@@ -983,16 +987,47 @@ def peloton_title(title, instructor):
     return (title or "Peloton ride") + (f" with {instructor}" if instructor else "")
 
 
+def peloton_row_ts(row):
+    """A CSV row's start, as a Unix time (None if unreadable). The CSV's zone label ignores
+    daylight saving; Peloton's API time replaces it once the class's data is downloaded."""
+    m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d) \(([+-]\d\d|[A-Z]+)\)", row.get("Workout Timestamp") or "")
+    if not m:
+        return None
+    zone = m.group(2)
+    hours = int(zone) if zone[0] in "+-" else ZONES.get(zone, 0)
+    start = dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=dt.timezone(dt.timedelta(hours=hours)))
+    return int(start.timestamp())
+
+
+def merge_peloton_csv(csv_path):
+    """Add a new Peloton export to the kept CSV: only classes newer than the newest one already
+    kept, so earlier corrections (classes you removed, the pre-2026 power fix) stay as they are."""
+    import csv
+    import io
+    new = list(csv.DictReader(open(csv_path, newline="", encoding="utf-8-sig")))
+    if not PELOTON_CSV.exists():
+        rows, fields = [], list(new[0].keys()) if new else []
+    else:
+        with open(PELOTON_CSV, newline="", encoding="utf-8-sig") as f:
+            r = csv.DictReader(f)
+            rows, fields = list(r), r.fieldnames
+    newest = max((peloton_row_ts(r) or 0 for r in rows), default=0)
+    rows += [r for r in new if (peloton_row_ts(r) or 0) > newest]
+    out = io.StringIO()
+    w = csv.DictWriter(out, fieldnames=fields, extrasaction="ignore", lineterminator="\n")
+    w.writeheader()
+    w.writerows(rows)
+    write_atomic(PELOTON_CSV, out.getvalue())
+
+
 def import_peloton(csv_path):
     """Add cycling classes from Peloton's workout CSV export (summary numbers only: Peloton's
     CSV has no second-by-second data). Each class is keyed by its start time, so re-importing
     a newer export only adds new classes."""
     import csv
-    import shutil
     csv_path = Path(csv_path).expanduser()
-    APP_DIR.mkdir(parents=True, exist_ok=True)
     if csv_path.resolve() != PELOTON_CSV.resolve():
-        shutil.copyfile(csv_path, PELOTON_CSV)  # keep the source so the DB can be rebuilt
+        merge_peloton_csv(csv_path)   # keep the source so the database can be rebuilt
     con = connect()
     counts = {}
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -1008,15 +1043,10 @@ def import_peloton(csv_path):
         if row.get("Fitness Discipline") != "Cycling":
             counts["skipped (not cycling)"] = counts.get("skipped (not cycling)", 0) + 1
             continue
-        m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d) \(([+-]\d\d|[A-Z]+)\)", row["Workout Timestamp"])
-        if not m:
+        ts = peloton_row_ts(row)
+        if ts is None:
             counts["unreadable time"] = counts.get("unreadable time", 0) + 1
             continue
-        zone = m.group(2)
-        hours = int(zone) if zone[0] in "+-" else ZONES.get(zone, 0)
-        tz = dt.timezone(dt.timedelta(hours=hours))
-        start = dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=tz)
-        ts = int(start.timestamp())
         key = f"peloton:{ts}"
         if con.execute("SELECT 1 FROM files WHERE sha256=?", (key,)).fetchone():
             counts["known"] = counts.get("known", 0) + 1
@@ -1038,7 +1068,7 @@ def import_peloton(csv_path):
         aid = insert(con, "activities", dict(
             file_sha256=key, source="peloton", category="peloton", indoor=1, world="peloton",
             title=title, sport="cycling", sub_sport="indoor_cycling",
-            start_time=start.astimezone(dt.timezone.utc).isoformat().replace("+00:00", "Z"), start_ts=ts,
+            start_time=dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat().replace("+00:00", "Z"), start_ts=ts,
             elapsed_s=minutes * 60 if minutes else None, moving_s=minutes * 60 if minutes else None,
             distance_m=miles * 1609.344 if miles else None,
             avg_speed=mph * 0.44704 if mph else None, avg_power=num(row.get("Avg. Watts")) or None,
@@ -1050,9 +1080,12 @@ def import_peloton(csv_path):
         counts["imported"] = counts.get("imported", 0) + 1
     con.commit()
     con.close()
+    if counts.get("imported"):   # their second-by-second data may already be here, unmatched until now
+        con = connect()
+        con.execute("DROP TABLE IF EXISTS peloton_files")
+        con.commit()
+        con.close()
     print("peloton:", ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
-    if counts.get("imported"):
-        backup()
     return counts
 
 
@@ -1069,8 +1102,15 @@ def import_peloton_streams(download=True):
         peloton.download()
     con = connect()
     newest = con.execute("SELECT max(start_ts) FROM activities WHERE source='peloton'").fetchone()[0] or 0
+    # Files already looked at aren't opened again: iCloud may have to download them to do that.
+    con.execute("CREATE TABLE IF NOT EXISTS peloton_files (name TEXT PRIMARY KEY)")
+    done = {r[0] for r in con.execute("SELECT name FROM peloton_files")}
     counts, not_in_rides = {}, []
     for path in sorted(peloton.PELOTON_DIR.glob("*.json")):
+        if path.name in done:
+            counts["known"] = counts.get("known", 0) + 1
+            continue
+        con.execute("INSERT INTO peloton_files VALUES (?)", (path.name,))
         w = json.loads(path.read_text())
         ts = int(w["start_time"])
         # The CSV has start minutes, and its time-zone label ignores daylight saving (1 h off in
@@ -1107,8 +1147,6 @@ def import_peloton_streams(download=True):
     print("peloton streams:", ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "nothing new")
     for ts, title, url in not_in_rides:
         print(f"peloton: not in Rides (deleted?): {dt.datetime.fromtimestamp(ts):%Y-%m-%d %H:%M} {title} {url}")
-    if counts.get("streams added"):
-        backup()
     con.close()
     return counts, not_in_rides
 
@@ -1199,8 +1237,7 @@ def import_file(con, path, titles):
     if path.resolve().parent != FIT_DIR.resolve():
         if keep.exists() and sha256_of(keep) != sha:
             keep = FIT_DIR / f"{path.stem}_{sha[:8]}.fit"
-        FIT_DIR.mkdir(parents=True, exist_ok=True)
-        keep.write_bytes(path.read_bytes())
+        write_atomic(keep, path.read_bytes())
     base["path"] = str(keep)
     insert(con, "files", dict(base, status="imported"))
     aid = insert(con, "activities", dict(act, file_sha256=sha))
@@ -1285,8 +1322,6 @@ def _import_files(con, files, titles, quick):
         else:
             rebuild_segments(con)
     con.close()
-    if counts.get("imported"):
-        backup()
     return counts
 
 
@@ -1402,7 +1437,10 @@ def cmd_rebuild(args):
     rebuild_segments(con)
     con.execute("VACUUM")
     con.close()
-    backup()
+
+
+def cmd_rebuild_db(args):
+    rebuild_db()
 
 
 def cmd_peloton(args):
@@ -1431,6 +1469,22 @@ def cmd_open(args, window=False):
     timeout = 180  # browsers slow timers in background tabs to about once a minute
     state = {"seen": time.time()}
     sync_lock = threading.Lock()
+
+    # No database on this Mac yet (a new Mac, or it was deleted): make it from iCloud Drive › Rides.
+    # The page waits for it; syncing waits too (it needs sync_lock).
+    ready = threading.Event()
+    if DB_PATH.exists() or not (any(FIT_DIR.glob("*.fit")) or PELOTON_CSV.exists()):
+        ready.set()
+    else:
+        def first_build():
+            with sync_lock:
+                try:
+                    rebuild_db()
+                except Exception as e:   # not an empty database: the next start tries again
+                    print("rebuild failed:", e)
+                    state["build_error"] = f"Couldn't set up your rides from {SYNC_DIR}: {e}. Reopen Rides to try again."
+            ready.set()
+        threading.Thread(target=first_build, daemon=True).start()
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *a):
@@ -1479,7 +1533,11 @@ def cmd_open(args, window=False):
                 return
             if self.path.startswith("/api/ping"):
                 state["seen"] = time.time()
-                return self.reply(200, {"ok": True})
+                return self.reply(200, {"ok": True, "rebuilding": not ready.is_set()})
+            if self.path.split("?")[0] == "/rides.sqlite":
+                ready.wait()
+                if state.get("build_error"):
+                    return self.reply(503, {"error": state["build_error"]})
             if self.path.startswith("/api/road"):   # a road's shape, for "rides on this road"
                 import urllib.parse
                 qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -1561,6 +1619,8 @@ def cmd_open(args, window=False):
             if self.path.startswith("/api/sync"):
                 import garmin
                 with sync_lock:
+                    if state.get("build_error"):
+                        return self.reply(200, {"added": 0, "error": state["build_error"]})
                     try:
                         added = sync_new(quick=True) if garmin.has_key() else 0
                         if added:
@@ -1731,6 +1791,8 @@ def main():
     p = sub.add_parser("sync-peloton", help="download second-by-second data for your Peloton classes")
     p.add_argument("--offline", action="store_true", help="only import data already downloaded")
     p.set_defaults(fn=lambda a: import_peloton_streams(download=not a.offline))
+    p = sub.add_parser("rebuild", help="make the database again from iCloud Drive › Rides")
+    p.set_defaults(fn=cmd_rebuild_db)
     p = sub.add_parser("rebuild-segments", help="recompute segments from the database")
     p.set_defaults(fn=cmd_rebuild)
     args = ap.parse_args()

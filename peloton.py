@@ -10,7 +10,8 @@ Your login lives in the macOS Keychain, never in a file:
 (it asks for the password). After the first sign-in the script stores a refresh token in the
 Keychain too (service rides-peloton-token) and doesn't need the password again.
 
-Each class's raw data is kept in PELOTON_DIR (one JSON per workout) so the database can be
+Each class's raw data is kept in iCloud Drive › Rides › Activities ›
+Peloton (one JSON per workout) so the database can be
 rebuilt without downloading again.
 """
 import datetime as dt
@@ -21,13 +22,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from paths import APP_DIR
+from paths import PELOTON_DIR, write_atomic
 
 API = "https://api.onepeloton.com"
 TOKEN_URL = "https://auth.onepeloton.com/oauth/token"
 CLIENT_ID = "mgsmWCD0A8Qn6uz6mmqI6qeBNHH9IPwS"   # Peloton's own web app (they offer no other)
 LOGIN_SERVICE, TOKEN_SERVICE = "rides-peloton", "rides-peloton-token"
-PELOTON_DIR = APP_DIR / "peloton"
 WORKOUT_URL = "https://members.onepeloton.com/profile/workouts/{}"
 
 
@@ -167,7 +167,7 @@ def download(progress=print):
         p = PELOTON_DIR / f"{w['id']}.json"
         if not p.exists():
             w["performance_graph"] = c.graph(w["id"])
-            p.write_text(json.dumps(w, separators=(",", ":")))
+            write_atomic(p, json.dumps(w, separators=(",", ":")))
             progress(f"peloton: saved {dt.datetime.fromtimestamp(w['start_time']):%Y-%m-%d} "
                      f"{(w.get('ride') or {}).get('title', '')}")
             time.sleep(0.3)

@@ -135,7 +135,7 @@ function qRecords(sql, params = []) {
 let SQL;
 async function fetchDb(label) {
   const res = await fetch("rides.sqlite", { cache: "no-cache" });
-  if (!res.ok) throw new Error(`Could not load rides.sqlite (HTTP ${res.status})`);
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `Could not load rides.sqlite (HTTP ${res.status})`);
   const total = +res.headers.get("content-length") || 0;
   const reader = res.body.getReader();
   const parts = []; let got = 0;
@@ -230,6 +230,10 @@ const backBtn = () => { document.getElementById("back").disabled = navStack.leng
 
 async function load() {
   SQL = await initSqlJs({ locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}` });
+  try {   // the app's first start on a Mac: the database is being made from iCloud Drive › Rides
+    if ((await (await fetch("api/ping")).json()).rebuilding)
+      document.getElementById("loading").textContent = "Setting up your rides from iCloud Drive. The first time can take 10 minutes or more…";
+  } catch {}
   db = await fetchDb(document.getElementById("loading"));
   window.addEventListener("hashchange", e => {
     // Remember where you were on the page you left; going back puts you there again.
@@ -1090,7 +1094,7 @@ function segmentPage(id) {
         <td class="num">${fmt.dur(e.elapsed_s)}</td><td class="num">${fmt.speed(e.avg_speed)} ${fmt.speedU()}</td>
         <td class="num">${fmt.int(e.avg_power)}</td><td class="num">${fmt.int(e.avg_hr)}</td><td class="num">${fmt.int(e.avg_cadence)}</td>
         <td class="num" data-sort="${e.rank}">${e.rank === 1 ? '<span class="badge pr">PR</span>' : e.rank}</td></tr>`).join("")}</tbody></table></div>
-    <p class="legend-note">To give this segment a name, add it to <code>${s.world === "outdoor" ? "~/Library/Application Support/Rides/my-segments.json" : "segments.json"}</code> with
+    <p class="legend-note">To give this segment a name, add it to <code>${s.world === "outdoor" ? "iCloud Drive › Rides › my-segments.json" : "segments.json"}</code> with
       <code>"world": "${esc(s.world)}", "start": [${s.start_lat.toFixed(6)}, ${s.start_lon.toFixed(6)}], "end": [${s.end_lat.toFixed(6)}, ${s.end_lon.toFixed(6)}]</code>
       and run <code>./ride.py rebuild-segments</code>.</p>`;
   drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5, arrows: true }], s.world);
@@ -1343,7 +1347,7 @@ function planPage() {
       <div class="panel plan-routes">
         <h2>Saved routes</h2>
         <div id="pl-list"></div>
-        <p class="muted small">Saved as GPX files in Documents › Rides › Routes, ready to import into Garmin Connect as a course.</p>
+        <p class="muted small">Saved as GPX files in iCloud Drive › Rides › Routes, ready to import into Garmin Connect as a course.</p>
       </div>
     </div>
     <div class="panel plan-profile">
@@ -1470,7 +1474,7 @@ function planPage() {
     plan.points = []; plan.name = plan.saved = ""; closeSave(); update(); drawList();
   };
 
-  // Saved routes: a .gpx per route in ~/Documents/Rides/Routes, kept by the app's server.
+  // Saved routes: a .gpx per route in iCloud Drive › Rides › Routes, kept by the app's server.
   const msg = t => { document.getElementById("pl-msg").textContent = t; };
   planStatus = t => { const el = document.getElementById("pl-router"); if (el) el.textContent = t ? t + " Using brouter.de meanwhile." : ""; };
   const api = (path, body) => fetch(path, body ? { method: "POST", body: JSON.stringify(body) } : {}).then(r => r.json());

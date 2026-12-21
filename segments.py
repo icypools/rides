@@ -7,7 +7,7 @@ import re
 import math
 from pathlib import Path
 
-from paths import APP_DIR
+from paths import SYNC_DIR
 
 import numpy as np
 
@@ -557,7 +557,7 @@ def place_name(seg, efforts, titles, lookup):
 # ---------------------------------------------------------------- named segments
 
 # Your own named segments (real roads, so real places) live with your data, outside the repo.
-MY_SEGMENTS_FILE = APP_DIR / "my-segments.json"
+MY_SEGMENTS_FILE = SYNC_DIR / "my-segments.json"
 
 
 def load_named():

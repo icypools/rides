@@ -1,7 +1,7 @@
 .venv/
 __pycache__/
 .DS_Store
-# Ride data never belongs in this repo (it lives in ~/Documents/Rides and
+# Ride data never belongs in this repo (it lives in iCloud Drive › Rides and
 # ~/Library/Application Support/Rides). Belt and braces:
 *.fit
 *.zip
