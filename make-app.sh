@@ -6,6 +6,16 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 APP="$HOME/Applications/Rides.app"
 rm -rf "$APP"
+
+# Before it was called Rides the app's id was local.ridelog.rides: carry its saved settings
+# (window size, zoom, and the web page's own settings) over to the new id, once.
+OLD=local.ridelog.rides NEW=local.rides.app
+for d in "$HOME/Library/WebKit" "$HOME/Library/Caches"; do
+  if [ -d "$d/$OLD" ] && [ ! -e "$d/$NEW" ]; then mv "$d/$OLD" "$d/$NEW"; fi
+done
+if defaults read "$OLD" >/dev/null 2>&1 && ! defaults read "$NEW" >/dev/null 2>&1; then
+  defaults export "$OLD" - | defaults import "$NEW" - && defaults delete "$OLD"
+fi
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 swiftc -O -o "$APP/Contents/MacOS/Rides" "$HERE/mac/Rides.swift" -framework Cocoa -framework WebKit
@@ -16,7 +26,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <plist version="1.0"><dict>
   <key>CFBundleName</key><string>Rides</string>
   <key>CFBundleDisplayName</key><string>Rides</string>
-  <key>CFBundleIdentifier</key><string>local.ridelog.rides</string>
+  <key>CFBundleIdentifier</key><string>local.rides.app</string>
   <key>CFBundleExecutable</key><string>Rides</string>
   <key>CFBundleIconFile</key><string>Rides</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -24,7 +34,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
-  <key>RidelogProjectDir</key><string>$HERE</string>
+  <key>RidesProjectDir</key><string>$HERE</string>
 </dict></plist>
 EOF
 

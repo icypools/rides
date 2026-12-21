@@ -1,4 +1,4 @@
-/* ridelog web app: reads rides.sqlite in the browser with sql.js. */
+/* Rides web app: reads rides.sqlite in the browser with sql.js. */
 "use strict";
 
 let db;
@@ -1067,7 +1067,7 @@ function segmentPage(id) {
         <td class="num">${fmt.dur(e.elapsed_s)}</td><td class="num">${fmt.speed(e.avg_speed)} ${fmt.speedU()}</td>
         <td class="num">${fmt.int(e.avg_power)}</td><td class="num">${fmt.int(e.avg_hr)}</td><td class="num">${fmt.int(e.avg_cadence)}</td>
         <td class="num" data-sort="${e.rank}">${e.rank === 1 ? '<span class="badge pr">PR</span>' : e.rank}</td></tr>`).join("")}</tbody></table></div>
-    <p class="legend-note">To give this segment a name, add it to <code>${s.world === "outdoor" ? "~/Library/Application Support/Ridelog/my-segments.json" : "segments.json"}</code> with
+    <p class="legend-note">To give this segment a name, add it to <code>${s.world === "outdoor" ? "~/Library/Application Support/Rides/my-segments.json" : "segments.json"}</code> with
       <code>"world": "${esc(s.world)}", "start": [${s.start_lat.toFixed(6)}, ${s.start_lon.toFixed(6)}], "end": [${s.end_lat.toFixed(6)}, ${s.end_lon.toFixed(6)}]</code>
       and run <code>./ride.py rebuild-segments</code>.</p>`;
   drawMap(document.getElementById("map"), [{ pts: JSON.parse(s.polyline), color: css("--accent"), weight: 5, arrows: true }], s.world);

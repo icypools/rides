@@ -2,7 +2,7 @@
 the same router brouter.de runs, so routes come back in a fraction of a second.
 
 Nothing is downloaded until you route somewhere. The first route sets up Java and BRouter
-(~190 MB, in ~/Library/Application Support/Ridelog/brouter), and the map data comes in 5° squares
+(~190 MB, in ~/Library/Application Support/Rides/brouter), and the map data comes in 5° squares
 (30-120 MB each), fetched the first time you route in that square. Until a download finishes,
 the Plan page uses brouter.de. Squares are re-fetched after REFRESH_DAYS (OpenStreetMap changes)
 and deleted after UNUSED_DAYS without a route in them.
@@ -21,7 +21,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-DIR = Path("~/Library/Application Support/Ridelog/brouter").expanduser()
+from paths import APP_DIR
+
+DIR = APP_DIR / "brouter"
 JRE, JAR, PROFILES, SEGMENTS = DIR / "jre", DIR / "brouter.jar", DIR / "profiles2", DIR / "segments4"
 USED = DIR / "last-used.json"          # square -> when a route last used it
 PORT = 17777

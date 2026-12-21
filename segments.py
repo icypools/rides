@@ -3,10 +3,11 @@ from segments.json. Everything here is recomputed from the records table, so
 `ride.py rebuild-segments` can be run at any time.
 """
 import json
-import os
 import re
 import math
 from pathlib import Path
+
+from paths import APP_DIR
 
 import numpy as np
 
@@ -556,7 +557,7 @@ def place_name(seg, efforts, titles, lookup):
 # ---------------------------------------------------------------- named segments
 
 # Your own named segments (real roads, so real places) live with your data, outside the repo.
-MY_SEGMENTS_FILE = Path(os.environ.get("RIDELOG_APP_DIR", "~/Library/Application Support/Ridelog")).expanduser() / "my-segments.json"
+MY_SEGMENTS_FILE = APP_DIR / "my-segments.json"
 
 
 def load_named():

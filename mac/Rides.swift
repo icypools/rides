@@ -1,10 +1,10 @@
-// Rides: a native window for the ridelog web app.
+// Rides: a native window for the Rides web app.
 // Starts `ride.py serve` (local server + Garmin sync), shows the app in a WebKit window,
 // and stops the server when you close the window or quit.
 import Cocoa
 import WebKit
 
-let projectDir = Bundle.main.object(forInfoDictionaryKey: "RidelogProjectDir") as! String
+let projectDir = Bundle.main.object(forInfoDictionaryKey: "RidesProjectDir") as! String
 let port = 8765
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, WKUIDelegate {

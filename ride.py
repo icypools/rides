@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ridelog: your rides in one SQLite database, with a web app to look at them.
+"""Rides: your rides in one SQLite database, with a web app to look at them.
 
 Commands:
   ride.py open                          sync from Garmin, open the app in your browser; stops when you close it
@@ -10,8 +10,8 @@ Commands:
   ride.py rebuild-segments              recompute segments and efforts from the database only
 
 Your rides: one flat folder of unique original .fit files, ~/Documents/Rides
-(or RIDELOG_FIT_DIR). The database and ride titles are rebuildable app data in
-~/Library/Application Support/Ridelog. Nothing is stored in this code folder.
+(or RIDES_FIT_DIR). The database and ride titles are rebuildable app data in
+~/Library/Application Support/Rides. Nothing is stored in this code folder.
 """
 import argparse
 import datetime as dt
@@ -29,11 +29,10 @@ import fitdecode
 import segments
 
 ROOT = Path(__file__).resolve().parent
-FIT_DIR = Path(os.environ.get("RIDELOG_FIT_DIR", "~/Documents/Rides")).expanduser()
-APP_DIR = Path("~/Library/Application Support/Ridelog").expanduser()
+from paths import APP_DIR, FIT_DIR
 DB_PATH = APP_DIR / "rides.sqlite"
 TITLES = APP_DIR / "titles.json"    # ride titles (not stored in .fit files), by file name
-PORT = int(os.environ.get("RIDELOG_PORT", 8765))
+PORT = int(os.environ.get("RIDES_PORT", 8765))
 
 SEMI = 180.0 / 2**31
 POWER_DURATIONS = [1, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800, 3600]
@@ -692,7 +691,7 @@ def find_place(q, lat=None, lon=None):
     if lat and lon:
         params += [("lat", lat), ("lon", lon)]
     req = urllib.request.Request("https://photon.komoot.io/api/?" + urllib.parse.urlencode(params),
-                                 headers={"User-Agent": "ridelog/1.0 (personal ride log)"})
+                                 headers={"User-Agent": "Rides/1.0 (personal ride log)"})
     with urllib.request.urlopen(req, timeout=15) as r:
         feats = json.loads(r.read()).get("features", [])
     out, seen = [], set()
@@ -728,7 +727,7 @@ def get_road(name, city="", state=""):
     params = {"street": name, "city": city, "state": state, "format": "jsonv2", "limit": 50,
               "dedupe": 0, "polygon_geojson": 1, "polygon_threshold": 0.00005}
     req = urllib.request.Request("https://nominatim.openstreetmap.org/search?" + urllib.parse.urlencode(
-        {k: v for k, v in params.items() if v != ""}), headers={"User-Agent": "ridelog/1.0 (personal ride log)"})
+        {k: v for k, v in params.items() if v != ""}), headers={"User-Agent": "Rides/1.0 (personal ride log)"})
     with urllib.request.urlopen(req, timeout=20) as r:
         found = json.loads(r.read())
     lines = []
@@ -762,7 +761,7 @@ def zwift_map(slug):
     path = ZWIFT_MAPS / f"{slug}.png"
     if not path.exists():
         url = f"https://raw.githubusercontent.com/andipaetzold/zwiftmap/main/frontend/src/maps/{slug}.png"
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "ridelog/1.0"}), timeout=60) as r:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "Rides/1.0"}), timeout=60) as r:
             data = r.read()
         ZWIFT_MAPS.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -802,7 +801,7 @@ def place_lookup():
         url = (f"https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=17"
                f"&lat={lat:.5f}&lon={lon:.5f}")
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "ridelog/1.0 (personal ride log)"})
+            req = urllib.request.Request(url, headers={"User-Agent": "Rides/1.0 (personal ride log)"})
             with urllib.request.urlopen(req, timeout=20) as r:
                 addr = json.loads(r.read()).get("address", {})
         except Exception as e:
@@ -1484,7 +1483,7 @@ def cmd_open(args, window=False):
         threading.Thread(target=tidy_tiles, daemon=True).start()
     except Exception as e:
         print("router tidy:", e)
-    print(f"ridelog at {url}")
+    print(f"Rides at {url}")
     if not window:
         subprocess.run(["open", url])
     server.serve_forever()

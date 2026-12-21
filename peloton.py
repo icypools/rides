@@ -6,9 +6,9 @@ sign in once with your Peloton email and password through Peloton's login servic
 refresh token it gives back, and use that from then on.
 
 Your login lives in the macOS Keychain, never in a file:
-    security add-generic-password -s ridelog-peloton -a YOUR_EMAIL -w
+    security add-generic-password -s rides-peloton -a YOUR_EMAIL -w
 (it asks for the password). After the first sign-in the script stores a refresh token in the
-Keychain too (service ridelog-peloton-token) and doesn't need the password again.
+Keychain too (service rides-peloton-token) and doesn't need the password again.
 
 Each class's raw data is kept in PELOTON_DIR (one JSON per workout) so the database can be
 rebuilt without downloading again.
@@ -20,13 +20,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from pathlib import Path
+
+from paths import APP_DIR
 
 API = "https://api.onepeloton.com"
 TOKEN_URL = "https://auth.onepeloton.com/oauth/token"
 CLIENT_ID = "mgsmWCD0A8Qn6uz6mmqI6qeBNHH9IPwS"   # Peloton's own web app (they offer no other)
-LOGIN_SERVICE, TOKEN_SERVICE = "ridelog-peloton", "ridelog-peloton-token"
-PELOTON_DIR = Path("~/Library/Application Support/Ridelog/peloton").expanduser()
+LOGIN_SERVICE, TOKEN_SERVICE = "rides-peloton", "rides-peloton-token"
+PELOTON_DIR = APP_DIR / "peloton"
 WORKOUT_URL = "https://members.onepeloton.com/profile/workouts/{}"
 
 
@@ -53,7 +54,17 @@ def _save_token(token):
                     "-w", token], check=True, capture_output=True)
 
 
+def _move_old_token():
+    """Before it was called Rides, the token was saved as ridelog-peloton-token: move it over once."""
+    if _keychain(TOKEN_SERVICE) is None:
+        old = _keychain("ridelog-peloton-token")
+        if old:
+            _save_token(old)
+            subprocess.run(["security", "delete-generic-password", "-s", "ridelog-peloton-token"], capture_output=True)
+
+
 def has_login():
+    _move_old_token()
     return bool(_keychain(TOKEN_SERVICE) or _keychain(LOGIN_SERVICE))
 
 
@@ -69,6 +80,7 @@ def _post(url, body):
 
 def access_token():
     """A fresh access token, from the saved refresh token (or a one-time sign-in)."""
+    _move_old_token()
     refresh = _keychain(TOKEN_SERVICE)
     if refresh:
         try:
@@ -79,7 +91,7 @@ def access_token():
     email, password = _keychain(LOGIN_SERVICE, "acct"), _keychain(LOGIN_SERVICE)
     if not (email and password):
         raise PelotonError("No Peloton login. Add it to the Keychain with:\n"
-                           "  security add-generic-password -s ridelog-peloton -a YOUR_EMAIL -w")
+                           "  security add-generic-password -s rides-peloton -a YOUR_EMAIL -w")
     d = _post(TOKEN_URL, {"grant_type": "password", "client_id": CLIENT_ID,
                           "scope": "openid offline_access", "username": email, "password": password})
     if d.get("refresh_token"):

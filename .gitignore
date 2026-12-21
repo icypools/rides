@@ -2,7 +2,7 @@
 __pycache__/
 .DS_Store
 # Ride data never belongs in this repo (it lives in ~/Documents/Rides and
-# ~/Library/Application Support/Ridelog). Belt and braces:
+# ~/Library/Application Support/Rides). Belt and braces:
 *.fit
 *.zip
 *.sqlite
