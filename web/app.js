@@ -1311,8 +1311,8 @@ function planPage() {
       <span class="count" id="pl-stats"></span>
     </div>
     <div class="toolbar">
-      <input id="pl-name" placeholder="Route name" size="26" value="${esc(plan.name)}">
-      <button id="pl-save">Save</button>
+      <button id="pl-save">Save route…</button>
+      <span id="pl-saving" hidden><input id="pl-name" placeholder="Route name" size="30"> <button id="pl-save-ok" class="primary">Save</button> <button id="pl-save-cancel">Cancel</button></span>
       <span class="muted" id="pl-msg"></span>
     </div>
     <div class="plan-wrap">
@@ -1444,7 +1444,7 @@ function planPage() {
   document.getElementById("pl-undo").onclick = () => { plan.points.pop(); update(); };
   document.getElementById("pl-back").onclick = () => { if (plan.points.length > 1) { plan.points.push({ ...plan.points[0] }); update(); } };
   document.getElementById("pl-clear").onclick = () => {
-    plan.points = []; plan.name = plan.saved = ""; document.getElementById("pl-name").value = ""; update(); drawList();
+    plan.points = []; plan.name = plan.saved = ""; closeSave(); update(); drawList();
   };
 
   // Saved routes: a .gpx per route in ~/Documents/Rides/Routes, kept by the app's server.
@@ -1452,14 +1452,36 @@ function planPage() {
   planStatus = t => { const el = document.getElementById("pl-router"); if (el) el.textContent = t ? t + " Using brouter.de meanwhile." : ""; };
   const api = (path, body) => fetch(path, body ? { method: "POST", body: JSON.stringify(body) } : {}).then(r => r.json());
   // The saved routes, beside the map: click one to open it; Finder and delete buttons on each.
+  const closeSave = () => { document.getElementById("pl-saving").hidden = true; document.getElementById("pl-save").hidden = false; };
   let routes = [], armed = null;
+  let renaming = null;
   const drawList = () => {
-    document.getElementById("pl-list").innerHTML = routes.length ? routes.map(r => `
-      <div class="plan-route${r.name === plan.saved ? " on" : ""}" data-name="${esc(r.name)}">
-        <div class="pr-name"><b>${esc(r.name)}</b><span class="muted">${r.distance_m ? fmt.dist(r.distance_m) + " " + fmt.distU() + " · " : ""}${fmt.date(r.modified)}</span></div>
-        <button class="icon" data-act="reveal" title="Show the .gpx file in Finder">⌕</button>
-        <button class="icon${armed === r.name ? " danger" : ""}" data-act="delete" title="${armed === r.name ? "Click again to delete" : "Delete"}">${armed === r.name ? "Delete?" : "×"}</button>
-      </div>`).join("") : `<p class="muted">No saved routes yet. Name a route and press Save.</p>`;
+    document.getElementById("pl-list").innerHTML = routes.length ? routes.map(r => {
+      const info = `<span class="muted">${r.distance_m ? fmt.dist(r.distance_m) + " " + fmt.distU() + " · " : ""}${fmt.date(r.modified)}</span>`;
+      const body = renaming === r.name
+        ? `<div class="pr-name"><input class="pr-rename" value="${esc(r.name)}"></div>
+           <div class="pr-acts"><button data-act="rename-ok" class="primary">Rename</button><button data-act="cancel">Cancel</button></div>`
+        : armed === r.name
+        ? `<div class="pr-name"><b>Delete "${esc(r.name)}"?</b><span class="muted">This removes its GPX file.</span></div>
+           <div class="pr-acts"><button data-act="delete-ok" class="danger">Delete</button><button data-act="cancel">Cancel</button></div>`
+        : `<div class="pr-name"><b>${esc(r.name)}</b>${info}</div>
+           <div class="pr-acts hover"><button data-act="rename">Rename</button><button data-act="reveal" title="Show the .gpx file in Finder">Finder</button><button data-act="delete">Delete</button></div>`;
+      return `<div class="plan-route${r.name === plan.saved ? " on" : ""}${renaming === r.name || armed === r.name ? " editing" : ""}" data-name="${esc(r.name)}">${body}</div>`;
+    }).join("") : `<p class="muted">No saved routes yet. Press Save route… to keep one.</p>`;
+    const inp = document.querySelector(".pr-rename");
+    if (inp) {
+      inp.focus(); inp.select();
+      inp.onkeydown = e => { if (e.key === "Enter") doRename(); if (e.key === "Escape") { renaming = null; drawList(); } };
+    }
+  };
+  const doRename = async () => {
+    const old = renaming, name = document.querySelector(".pr-rename")?.value.trim();
+    if (!name || name === old) { renaming = null; return drawList(); }
+    const res = await api("/api/route/rename", { old, name }).catch(e => ({ error: e.message }));
+    if (!res.ok) { msg(res.error || "Couldn't rename it."); return; }
+    renaming = null;
+    if (plan.saved === old) { plan.saved = plan.name = name; save(); }
+    msg(""); refreshList();
   };
   const refreshList = async () => { routes = await api("/api/routes").catch(() => []); drawList(); };
   const openRoute = async name => {
@@ -1468,28 +1490,28 @@ function planPage() {
     if (!m) { msg(res.error || "That file wasn't made here, so it can't be edited."); return; }
     const p = JSON.parse(new DOMParser().parseFromString(`<x>${m[1]}</x>`, "text/xml").documentElement.textContent);
     Object.assign(plan, { points: p.points, profile: p.profile || "trekking", name, saved: name });
-    document.getElementById("pl-name").value = name;
+    closeSave();
     document.getElementById("pl-profile").value = plan.profile;
     if (plan.points.length) map.fitBounds(L.latLngBounds(plan.points.map(q => [q.lat, q.lon])), { padding: [40, 40], maxZoom: 14 });
     msg(""); drawList(); update();
   };
   document.getElementById("pl-list").onclick = async e => {
     const row = e.target.closest(".plan-route");
-    if (!row) return;
+    if (!row || e.target.closest("input")) return;
     const name = row.dataset.name, act = e.target.closest("button")?.dataset.act;
     if (act === "reveal") return api("/api/route/reveal", { name });
-    if (act === "delete") {
-      if (armed !== name) {   // a second click deletes (the app has no pop-up dialogs)
-        armed = name; drawList();
-        setTimeout(() => { if (armed === name) { armed = null; drawList(); } }, 4000);
-        return;
-      }
+    if (act === "rename") { renaming = name; armed = null; return drawList(); }
+    if (act === "rename-ok") return doRename();
+    if (act === "delete") { armed = name; renaming = null; return drawList(); }
+    if (act === "cancel") { armed = renaming = null; return drawList(); }
+    if (act === "delete-ok") {
       armed = null;
       await api("/api/route/delete", { name });
       if (plan.saved === name) { plan.saved = ""; save(); }   // it stays on the map, unsaved
       msg(`Deleted "${name}".`);
       return refreshList();
     }
+    if (row.classList.contains("editing")) return;
     openRoute(name);
   };
   const xmlEsc = t => String(t).replace(/[<>&"]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
@@ -1501,11 +1523,42 @@ ${routed.pts.map((p, k) => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(
 </trkseg></trk>
 </gpx>
 `;
-  document.getElementById("pl-name").oninput = e => { plan.name = e.target.value; save(); };
+  // Save route… opens a name box with a suggested name (the open route's own name, or one made
+  // from the towns it passes); after saving, the box closes again.
+  const town = p => api(`/api/town?lat=${p.lat}&lon=${p.lon}`).then(r => r.town?.replace(/^(Town|City|Village) of /, "")).catch(() => null);
+  const suggestName = async () => {
+    if (plan.saved) return plan.saved;
+    const pts = routed.pts, a = { lat: pts[0][0], lon: pts[0][1] }, z = { lat: pts.at(-1)[0], lon: pts.at(-1)[1] };
+    let name;
+    if (km(a.lat, a.lon, z.lat, z.lon) < 0.5) {   // a loop: name it after the start and its farthest point
+      const far = pts.reduce((best, p) => { const d = km(a.lat, a.lon, p[0], p[1]); return d > best.d ? { d, p } : best; }, { d: 0, p: pts[0] }).p;
+      const [t0, t1] = await Promise.all([town(a), town({ lat: far[0], lon: far[1] })]);
+      name = t0 ? (t1 && t1 !== t0 ? `${t0} loop via ${t1}` : `${t0} loop`) : "";
+    } else {
+      const [t0, t1] = await Promise.all([town(a), town(z)]);
+      name = t0 && t1 ? (t0 === t1 ? `${t0} ride` : `${t0} to ${t1}`) : t0 || t1 || "";
+    }
+    name ||= "Route " + new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    name += ` (${fmt.dist(routed.total)} ${fmt.distU()})`;
+    let n = name, i = 2;
+    while (routes.some(r => r.name.toLowerCase() === n.toLowerCase())) n = `${name} ${i++}`;
+    return n;
+  };
   document.getElementById("pl-save").onclick = async () => {
-    const name = document.getElementById("pl-name").value.trim();
-    if (!name) { msg("Give the route a name first."); document.getElementById("pl-name").focus(); return; }
     if (!routed) { msg("Add at least two points first."); return; }
+    msg("");
+    const inp = document.getElementById("pl-name");
+    document.getElementById("pl-save").hidden = true; document.getElementById("pl-saving").hidden = false;
+    inp.value = ""; inp.placeholder = "Suggesting a name…";
+    const name = await suggestName();
+    if (!inp.value) inp.value = name;
+    inp.placeholder = "Route name"; inp.focus(); inp.select();
+  };
+  document.getElementById("pl-save-cancel").onclick = closeSave;
+  document.getElementById("pl-name").onkeydown = e => { if (e.key === "Enter") document.getElementById("pl-save-ok").click(); if (e.key === "Escape") closeSave(); };
+  document.getElementById("pl-save-ok").onclick = async () => {
+    const name = document.getElementById("pl-name").value.trim();
+    if (!name) { msg("Give the route a name."); document.getElementById("pl-name").focus(); return; }
     // Saving under the open route's name updates it; any other name makes a new route, never
     // replacing a different one.
     if (name !== plan.saved && routes.some(r => r.name.toLowerCase() === name.toLowerCase())) {
@@ -1514,7 +1567,8 @@ ${routed.pts.map((p, k) => `<trkpt lat="${p[0].toFixed(6)}" lon="${p[1].toFixed(
     const res = await api("/api/route/save", { name, gpx: gpx(name) }).catch(e => ({ error: e.message }));
     if (!res.ok) { msg("Couldn't save: " + (res.error || "unknown error")); return; }
     plan.name = plan.saved = name; save();
-    msg("Saved.");
+    closeSave();
+    msg(`Saved "${name}".`);
     refreshList();
   };
   refreshList();

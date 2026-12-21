@@ -1343,6 +1343,15 @@ def cmd_open(args, window=False):
                     return self.reply(200, get_road(qs["name"][0], qs.get("city", [""])[0], qs.get("state", [""])[0]))
                 except Exception as e:
                     return self.reply(200, {"error": f"Couldn't get that road's shape ({e})."})
+            if self.path.startswith("/api/town?"):   # coordinates -> town name, for naming a planned route
+                import urllib.parse
+                qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+                lookup = place_lookup()
+                try:
+                    p = lookup(round(float(qs["lat"][0]), 3), round(float(qs["lon"][0]), 3)) or {}
+                finally:
+                    lookup.save()
+                return self.reply(200, {"town": p.get("town"), "road": p.get("road")})
             if self.path.startswith("/api/place"):   # place name -> coordinates, for "segments near"
                 import urllib.parse
                 qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -1431,6 +1440,15 @@ def cmd_open(args, window=False):
                         ROUTES_DIR.mkdir(parents=True, exist_ok=True)
                         path.write_text(body["gpx"])
                         return self.reply(200, {"ok": True, "path": str(path)})
+                    if self.path.startswith("/api/route/rename"):
+                        old = route_path(body["old"])
+                        if path.exists() and path != old and path.name.lower() != old.name.lower():
+                            raise ValueError(f'There\'s already a route called "{path.stem}".')
+                        name = re.sub(r"[<>&]", "", path.stem)
+                        gpx = re.sub(r"<name>.*?</name>", f"<name>{name}</name>", old.read_text())   # its name inside the file too
+                        old.unlink()
+                        path.write_text(gpx)
+                        return self.reply(200, {"ok": True})
                     if self.path.startswith("/api/route/delete"):
                         path.unlink(missing_ok=True)
                         return self.reply(200, {"ok": True})

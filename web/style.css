@@ -132,8 +132,13 @@ td.title.nested::before { content: "↳"; position: absolute; left: 10px; color:
 .plan-route .pr-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .plan-route .pr-name b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plan-route .pr-name span { font-size: 12px; }
-.plan-route button.icon { padding: 2px 7px; min-width: 26px; }
-.plan-route:not(:hover) button.icon:not(.danger) { visibility: hidden; }
+.plan-route { flex-wrap: wrap; }
+.plan-route .pr-acts { display: flex; gap: 4px; }
+.plan-route .pr-acts button { padding: 2px 8px; font-size: 12px; }
+.plan-route:not(:hover) .pr-acts.hover { display: none; }
+.plan-route.editing { cursor: default; background: color-mix(in srgb, var(--accent) 6%, transparent); flex-direction: column; align-items: stretch; gap: 6px; }
+.plan-route .pr-rename { width: 100%; box-sizing: border-box; }
+button.primary { color: #fff; background: var(--accent); border-color: var(--accent); }
 p.small { font-size: 12px; margin: 8px 0 0; }
 @media (max-width: 900px) { .plan-wrap { grid-template-columns: 1fr; } .plan-routes { height: auto; min-height: 0; } }
 .plan-profile { margin-top: 12px; }
