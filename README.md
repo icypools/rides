@@ -103,8 +103,8 @@ keeps it safe (set `RIDES_SYNC_DIR` to use another folder; without iCloud Drive 
 **`~/Library/Application Support/Rides/`** stays on this Mac: the database (`rides.sqlite`), place
 names, map tiles and the planner's router. The database is kept out of iCloud because syncing one
 while it is being written can corrupt it. If it's missing (a new Mac), the app makes it again from
-iCloud Drive when it opens; `ride.py rebuild` does the same by hand. That takes 10 minutes or more
-if iCloud has to download the files first.
+iCloud Drive when it opens; `ride.py rebuild` does the same by hand. That takes a few
+minutes, as iCloud may have to download the files first.
 
 ## Importing an archive of old rides
 

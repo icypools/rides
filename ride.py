@@ -205,9 +205,10 @@ def save_titles(new):
 
 # ---------------------------------------------------------------- parsing
 
-def parse_fit(path):
+def parse_fit(data):
+    """The messages Rides uses from a .fit file's bytes."""
     msgs = {"file_id": [], "session": [], "lap": [], "record": [], "device_info": []}
-    with fitdecode.FitReader(str(path), check_crc=fitdecode.CrcCheck.WARN,
+    with fitdecode.FitReader(data, check_crc=fitdecode.CrcCheck.WARN,
                              error_handling=fitdecode.ErrorHandling.WARN) as r:
         for frame in r:
             if isinstance(frame, fitdecode.FitDataMessage) and frame.name in msgs:
@@ -952,12 +953,6 @@ def rebuild_db():
     CSV and saved classes, then segments. Built under a temporary name and swapped in at the end,
     so the app never sees half a database."""
     global DB_PATH
-    from concurrent.futures import ThreadPoolExecutor
-    # iCloud may have removed files from this Mac to save space, and brings each one back when it's
-    # read. One at a time that's slow, so ask for them together. No connection: this fails, and
-    # nothing is built from half your rides.
-    with ThreadPoolExecutor(16) as pool:
-        list(pool.map(lambda p: len(p.read_bytes()), [*FIT_DIR.glob("*.fit"), *PELOTON_DIR.glob("*.json")]))
     final = DB_PATH
     tmp = final.with_name("rebuilding.sqlite")
     tmp.unlink(missing_ok=True)
@@ -1097,6 +1092,7 @@ def import_peloton_streams(download=True):
     """Second-by-second data for Peloton classes, from Peloton's API (peloton.py). Classes already
     in Rides (from the CSV) get their records; a class newer than any in Rides is added. An older
     class with no match is one you removed from Rides: it is listed, not added."""
+    from concurrent.futures import ThreadPoolExecutor
     import peloton
     if download:
         peloton.download()
@@ -1106,12 +1102,15 @@ def import_peloton_streams(download=True):
     con.execute("CREATE TABLE IF NOT EXISTS peloton_files (name TEXT PRIMARY KEY)")
     done = {r[0] for r in con.execute("SELECT name FROM peloton_files")}
     counts, not_in_rides = {}, []
-    for path in sorted(peloton.PELOTON_DIR.glob("*.json")):
-        if path.name in done:
-            counts["known"] = counts.get("known", 0) + 1
-            continue
+    paths = sorted(peloton.PELOTON_DIR.glob("*.json"))
+    new = [p for p in paths if p.name not in done]
+    if len(paths) > len(new):
+        counts["known"] = len(paths) - len(new)
+    with ThreadPoolExecutor(16) as pool:   # together, as iCloud may have to download them
+        texts = list(pool.map(Path.read_text, new))
+    for path, text in zip(new, texts):
         con.execute("INSERT INTO peloton_files VALUES (?)", (path.name,))
-        w = json.loads(path.read_text())
+        w = json.loads(text)
         ts = int(w["start_time"])
         # The CSV has start minutes, and its time-zone label ignores daylight saving (1 h off in
         # summer): match to the minute, or to the minute an hour either way. Peloton's API time wins.
@@ -1205,23 +1204,92 @@ def insert(con, table, row):
     return con.execute(f"INSERT INTO {table} ({cols}) VALUES ({q})", list(row.values())).lastrowid
 
 
-def import_file(con, path, titles):
-    """Import one .fit file. A newly imported ride's file is copied into FIT_DIR."""
-    sha = sha256_of(path)
+def read_ride(path, data, titles, known):
+    """Everything import_file needs from one .fit file's bytes, without touching the database, so
+    several can be decoded at once."""
+    sha = hashlib.sha256(data).hexdigest()
+    out = {"sha": sha, "size": len(data)}
+    if sha in known:
+        return out
+    try:
+        msgs = parse_fit(data)
+        sport = (msgs["session"][0].get("sport") if msgs["session"] else "cycling") or "cycling"
+        if sport != "cycling":
+            return dict(out, status="skipped", note=f"sport={sport}")
+        act, rows, bests = build_activity(msgs, titles.get(sha) or titles.get(path.name))
+    except Exception as e:  # keep going; the file is recorded so it is not retried forever
+        return dict(out, status="error", note=str(e)[:500])
+
+    def i(v, k):
+        return None if v is None else int(round(v * k))
+    rows = [(r["t"], i(r["lat"], 1e6), i(r["lon"], 1e6), i(r["alt"], 10), i(r["dist"], 1),
+             i(r["speed"], 100), r["power"], r["cadence"], r["hr"], i(r["temp"], 1), r["lr_balance"],
+             r["extra"]) for r in rows]
+    return dict(out, act=act, rows=rows, bests=bests, laps=msgs["lap"], devices=msgs["device_info"])
+
+
+_reader = ()   # titles and known files, in each process that read_rides starts
+
+
+def _start_reader(titles, known):
+    import threading
+    import time
+    global _reader
+    _reader = (titles, known)
+    parent = os.getppid()
+
+    def watch():   # don't outlive the app if it quits partway through
+        while os.getppid() == parent:
+            time.sleep(2)
+        os._exit(0)
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def _read_one(path, data):
+    return read_ride(path, data, *_reader)
+
+
+def read_rides(paths, titles, known):
+    """read_ride for each path, in order. Many files are downloaded together and shared out over
+    this Mac's cores. Each file is opened once: iCloud may have to download it to do that, and may
+    take it off this Mac again straight after. One that can't be read stops the import, rather
+    than being left out."""
+    if len(paths) < 20:
+        for p in paths:
+            yield read_ride(p, p.read_bytes(), titles, known)
+        return
+    from collections import deque
+    from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+    todo, reading, decoding = iter(paths), deque(), deque()   # a few ahead, not all: memory
+    cores = os.cpu_count() or 4
+    files = ThreadPoolExecutor(40)
+    pool = ProcessPoolExecutor(cores, initializer=_start_reader, initargs=(titles, known))
+    try:
+        while True:
+            while len(reading) < 80 and (p := next(todo, None)):
+                reading.append((p, files.submit(p.read_bytes)))
+            while reading and len(decoding) < 4 * cores:
+                p, data = reading.popleft()
+                decoding.append(pool.submit(_read_one, p, data.result()))
+            if not decoding:
+                return
+            yield decoding.popleft().result()
+    finally:
+        files.shutdown(wait=False, cancel_futures=True)
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def import_file(con, path, ride):
+    """Import one .fit file, as read by read_ride. A newly imported ride's file is copied into FIT_DIR."""
+    sha = ride["sha"]
     if con.execute("SELECT 1 FROM files WHERE sha256=?", (sha,)).fetchone():
         return "known"
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    base = dict(sha256=sha, path=str(path), size_bytes=path.stat().st_size, imported_at=now)
-    try:
-        msgs = parse_fit(path)
-        sport = (msgs["session"][0].get("sport") if msgs["session"] else "cycling") or "cycling"
-        if sport != "cycling":
-            insert(con, "files", dict(base, status="skipped", note=f"sport={sport}"))
-            return "skipped"
-        act, rows, bests = build_activity(msgs, titles.get(sha) or titles.get(path.name))
-    except Exception as e:  # keep going; the file is recorded so it is not retried forever
-        insert(con, "files", dict(base, status="error", note=str(e)[:500]))
-        return "error"
+    base = dict(sha256=sha, path=str(path), size_bytes=ride["size"], imported_at=now)
+    if "status" in ride:
+        insert(con, "files", dict(base, status=ride["status"], note=ride["note"]))
+        return ride["status"]
+    act = ride["act"]
 
     # The same ride can arrive from two sources (e.g. Zwift and its copy in Garmin
     # Connect); the bytes differ, so match on start time and distance.
@@ -1242,14 +1310,8 @@ def import_file(con, path, titles):
     insert(con, "files", dict(base, status="imported"))
     aid = insert(con, "activities", dict(act, file_sha256=sha))
     con.execute("UPDATE files SET activity_id=? WHERE sha256=?", (aid, sha))
-    def i(v, k):
-        return None if v is None else int(round(v * k))
-    con.executemany(
-        "INSERT INTO records VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        [(aid, r["t"], i(r["lat"], 1e6), i(r["lon"], 1e6), i(r["alt"], 10), i(r["dist"], 1),
-          i(r["speed"], 100), r["power"], r["cadence"], r["hr"], i(r["temp"], 1), r["lr_balance"],
-          r["extra"]) for r in rows])
-    for i, lap in enumerate(msgs["lap"]):
+    con.executemany("INSERT INTO records VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", ((aid, *r) for r in ride["rows"]))
+    for i, lap in enumerate(ride["laps"]):
         core = {"start_time", "total_elapsed_time", "total_timer_time", "total_distance", "avg_power",
                 "max_power", "avg_heart_rate", "max_heart_rate", "avg_cadence", "enhanced_avg_speed",
                 "avg_speed", "total_ascent", "lap_trigger"}
@@ -1262,7 +1324,7 @@ def import_file(con, path, titles):
             avg_speed=pick(lap, "enhanced_avg_speed", "avg_speed"), ascent_m=lap.get("total_ascent"),
             trigger=lap.get("lap_trigger"),
             extra=json.dumps({k: v for k, v in lap.items() if k not in core}, separators=(",", ":"))))
-    for i, d in enumerate(msgs["device_info"]):
+    for i, d in enumerate(ride["devices"]):
         core = {"device_index", "manufacturer", "garmin_product", "product", "product_name",
                 "serial_number", "software_version", "device_type", "antplus_device_type",
                 "local_device_type", "source_type", "battery_status"}
@@ -1276,7 +1338,7 @@ def import_file(con, path, titles):
             source_type=d.get("source_type"), battery_status=d.get("battery_status"),
             extra=json.dumps({k: v for k, v in d.items() if k not in core}, separators=(",", ":"))))
     con.executemany("INSERT INTO power_bests VALUES (?,?,?)",
-                    [(aid, d, w) for d, w in bests.items()])
+                    [(aid, d, w) for d, w in ride["bests"].items()])
     return "imported"
 
 
@@ -1304,8 +1366,9 @@ def import_paths(paths, quick=False):
 def _import_files(con, files, titles, quick):
     newest_before = con.execute("SELECT coalesce(max(id), 0) FROM activities").fetchone()[0]
     counts = {}
-    for i, f in enumerate(files, 1):
-        status = import_file(con, f, titles)
+    known = {r[0] for r in con.execute("SELECT sha256 FROM files")}
+    for i, (f, ride) in enumerate(zip(files, read_rides(files, titles, known)), 1):
+        status = import_file(con, f, ride)
         counts[status] = counts.get(status, 0) + 1
         if status != "known":
             print(f"[{i}/{len(files)}] {status:9} {f.name}")

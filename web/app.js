@@ -232,7 +232,7 @@ async function load() {
   SQL = await initSqlJs({ locateFile: f => `https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/${f}` });
   try {   // the app's first start on a Mac: the database is being made from iCloud Drive › Rides
     if ((await (await fetch("api/ping")).json()).rebuilding)
-      document.getElementById("loading").textContent = "Setting up your rides from iCloud Drive. The first time can take 10 minutes or more…";
+      document.getElementById("loading").textContent = "Setting up your rides from iCloud Drive. The first time takes a few minutes…";
   } catch {}
   db = await fetchDb(document.getElementById("loading"));
   window.addEventListener("hashchange", e => {
