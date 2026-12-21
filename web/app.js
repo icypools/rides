@@ -1232,17 +1232,26 @@ new MutationObserver(muts => {
 // point and the road's OpenStreetMap tags, which say whether it's paved. The plan is kept between visits.
 const PLAN_PROFILES = [["trekking", "Bike paths and quiet roads"], ["fastbike-lowtraffic", "Road bike, quiet roads"],
   ["safety", "Safest (most bike paths)"], ["gravel", "Gravel"]];
-const SURFACES = { paved: ["Paved", () => css("--accent")], unpaved: ["Unpaved", () => "#8a5a2b"], unknown: ["Surface unknown", () => "#9aa0a6"] };
+// Each step of a route is "road" or "trail" (bike paths, rail trails, footpaths, tracks), and paved,
+// unpaved or of unknown surface: colour says road or trail, the line's pattern says the surface.
+const WAYS = { road: ["Road", () => css("--accent")], trail: ["Trail / bike path", () => "#1f8a3b"] };
+const SURFS = { paved: ["paved", null], unpaved: ["unpaved", "7 6"], unknown: ["surface unknown", "1 7"] };
+const wayOf = key => key.split("-")[0], surfOf = key => key.split("-")[1];
+const lineSwatch = key => `<svg width="30" height="10"><line x1="2" y1="5" x2="28" y2="5" stroke="${WAYS[wayOf(key)][1]()}" stroke-width="4"
+  ${SURFS[surfOf(key)][1] ? `stroke-dasharray="${SURFS[surfOf(key)][1]}"` : ""} stroke-linecap="${surfOf(key) === "unknown" ? "round" : "butt"}"/></svg>`;
 const PAVED_RE = /^(asphalt|paved|concrete(:.*)?|paving_stones|sett|chipseal|metal|wood|bricks)$/;
 const UNPAVED_RE = /^(unpaved|gravel|fine_gravel|compacted|dirt|earth|ground|grass|grass_paver|sand|mud|pebblestone|woodchips|rock)$/;
-function surfaceOf(tags) {
+function surfaceOf(tags) {   // "road-paved", "trail-unpaved", …
+  const h = /(?:^| )highway=(\S+)/.exec(tags)?.[1];
+  const way = ["cycleway", "path", "footway", "bridleway", "track", "pedestrian", "steps"].includes(h) ? "trail" : "road";
   const s = /(?:^| )surface=(\S+)/.exec(tags)?.[1];
-  if (s) return PAVED_RE.test(s) ? "paved" : UNPAVED_RE.test(s) ? "unpaved" : "unknown";
-  const h = /(?:^| )highway=(\S+)/.exec(tags)?.[1];   // no surface tag: go by the kind of way
-  if (!h) return "unknown";
-  if (h === "track") return /tracktype=grade1/.test(tags) ? "paved" : "unpaved";
-  if (["path", "bridleway", "footway", "steps"].includes(h)) return "unknown";
-  return "paved";   // roads, and cycleways, are paved unless tagged otherwise
+  let surf;
+  if (s) surf = PAVED_RE.test(s) ? "paved" : UNPAVED_RE.test(s) ? "unpaved" : "unknown";
+  else if (!h) surf = "unknown";                                   // no surface tag: go by the kind of way
+  else if (h === "track") surf = /tracktype=grade1/.test(tags) ? "paved" : "unpaved";
+  else if (["path", "bridleway", "footway", "steps"].includes(h)) surf = "unknown";
+  else surf = "paved";   // roads, and cycleways, are paved unless tagged otherwise
+  return way + "-" + surf;
 }
 const legCache = {};
 async function brouterLeg(a, b, profile) {
@@ -1272,7 +1281,7 @@ function parseLeg(text) {
   // Each message row is a stretch of one way, ending at its point: give every step of the line the
   // surface of the stretch it's in.
   const [head, ...rows] = f.properties.messages, iLon = head.indexOf("Longitude"), iLat = head.indexOf("Latitude"), iTags = head.indexOf("WayTags");
-  const surf = new Array(pts.length).fill("unknown");
+  const surf = new Array(pts.length).fill("road-unknown");
   let i = 1;
   for (const row of rows) {
     const lon = +row[iLon] / 1e6, lat = +row[iLat] / 1e6, sf = surfaceOf(row[iTags] || "");
@@ -1376,7 +1385,8 @@ function planPage() {
     });
     const total = dist[dist.length - 1], climb = legs.reduce((a, l) => a + l.climb, 0);
     routed = { pts, ele, total, climb };
-    const bySurf = { paved: 0, unpaved: 0, unknown: 0 };
+    const bySurf = {};
+    for (const w of Object.keys(WAYS)) for (const f of Object.keys(SURFS)) bySurf[w + "-" + f] = 0;
     for (let k = 1; k < pts.length; k++) bySurf[surf[k]] += dist[k] - dist[k - 1];
     lineLayer.clearLayers();
     // One polyline per run of the same surface (surf[k] is the step from point k-1 to point k).
@@ -1386,11 +1396,11 @@ function planPage() {
       else runs.push({ kind: surf[k], from: k - 1, to: k });
     }
     for (const r of runs) L.polyline(pts.slice(r.from, r.to + 1), { color: "#fff", weight: 8, interactive: false }).addTo(lineLayer);
-    for (const r of runs) L.polyline(pts.slice(r.from, r.to + 1), { color: SURFACES[r.kind][1](), weight: 4,
-      dashArray: r.kind === "unpaved" ? "8 6" : null, interactive: false }).addTo(lineLayer);
+    for (const r of runs) L.polyline(pts.slice(r.from, r.to + 1), { color: WAYS[wayOf(r.kind)][1](), weight: 4,
+      dashArray: SURFS[surfOf(r.kind)][1], lineCap: surfOf(r.kind) === "unknown" ? "round" : "butt", interactive: false }).addTo(lineLayer);
     stats.innerHTML = `<b>${fmt.dist(total)} ${fmt.distU()}</b> · ${fmt.elev(climb)} ${fmt.elevU()} up`;
     document.getElementById("pl-surfaces").innerHTML = Object.entries(bySurf).filter(([, m]) => m > 0).map(([kd, m]) =>
-      `<span><i style="background:${SURFACES[kd][1]()}"></i>${SURFACES[kd][0]} ${fmt.dist(m)} ${fmt.distU()} (${Math.round(100 * m / total)}%)</span>`).join("");
+      `<span>${lineSwatch(kd)} ${WAYS[wayOf(kd)][0]}, ${SURFS[surfOf(kd)][0]}: <b>${fmt.dist(m)} ${fmt.distU()}</b> (${Math.round(100 * m / total)}%)</span>`).join("");
     // Elevation profile; hovering it shows the spot on the map.
     const dk = imperial ? 1 / 1609.344 : 1 / 1000, ak = imperial ? 3.28084 : 1;
     const step = Math.max(1, Math.ceil(pts.length / 800));
@@ -1399,7 +1409,7 @@ function planPage() {
     chart = new Chart(document.getElementById("pl-chart"), {
       type: "line",
       data: { datasets: [{ data: profilePts, fill: "start", pointRadius: 0, borderWidth: 2, tension: 0.2,
-        segment: { borderColor: x => SURFACES[surf[profilePts[x.p1DataIndex].k]][1](), backgroundColor: x => SURFACES[surf[profilePts[x.p1DataIndex].k]][1]() + "40" } }] },
+        segment: { borderColor: x => WAYS[wayOf(surf[profilePts[x.p1DataIndex].k])][1](), backgroundColor: x => WAYS[wayOf(surf[profilePts[x.p1DataIndex].k])][1]() + "40" } }] },
       options: { animation: false, responsive: true, maintainAspectRatio: false, parsing: false,
         interaction: { mode: "nearest", axis: "x", intersect: false },
         plugins: { legend: { display: false }, tooltip: { enabled: false } },
