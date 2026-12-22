@@ -44,12 +44,12 @@ Zwift rides reach Garmin through Zwift's own link, so they come in too; a ride t
 twice is imported once. Zwift Climb Portal rides, which Garmin only calls "Virtual Cycling", are
 recognised by the shape of their elevation profile and named after the climb.
 
-**Peloton.** Classes come from Peloton's workout export and, second by second, from the API
-Peloton's own website uses (see [Peloton](#peloton)).
+**Peloton.** Classes come in, second by second, from the API Peloton's own website uses
+(see [Peloton](#peloton)).
 
 **Import page.** One place to set up where rides come from: the Garmin key (with the steps to
 make one, and a notice on every page while it's missing), Zwift (through Garmin, from Zwift's
-folder on this Mac, or .fit files you pick), Peloton sign-in and its workouts CSV, and any other
+folder on this Mac, or .fit files you pick), Peloton sign-in, and any other
 .fit, .fit.gz or .zip export. Each shows how many rides came from it.
 
 **Units.** Miles and feet or kilometres and metres, from the button at the top right.
@@ -95,7 +95,8 @@ keeps it safe (set `RIDES_SYNC_DIR` to use another folder; without iCloud Drive 
 
 * `Activities/` – the original .fit files, one per ride. New rides are added only if they are new
   (not the same file, or the same start time and distance).
-* `Activities/Peloton/` – `workouts.csv` and one file per class with its second-by-second data.
+* `Activities/Peloton/` – one file per class, with its totals and second-by-second data, and
+  `removed.json`, the classes to leave out.
 * `Routes/` – planned routes, as GPX.
 * `titles.json` – ride names, which .fit files don't carry.
 * `my-segments.json` – your own named segments.
@@ -114,18 +115,19 @@ and rides already here are skipped; new ones are copied into iCloud Drive › Ri
 
 ## Peloton
 
-`ride.py import-peloton ~/Downloads/<name>_workouts.csv` adds cycling classes from Peloton's
-workout CSV export (Peloton profile → Workouts → Download). The CSV only has class totals, so
-these classes have no charts or map until the second-by-second data below is fetched.
-Re-importing a newer export adds only classes newer than the ones you have.
-
-**Second-by-second data** (`ride.py sync-peloton`, also run by every sync in the app): `peloton.py`
+`ride.py sync-peloton` (also run by every sync in the app) adds your cycling classes. `peloton.py`
 signs in to the API Peloton's own website uses (api.onepeloton.com; unofficial, so it may change)
-and downloads each class's power, cadence, resistance, speed and heart rate. Sign in on the
+and downloads each class's totals (calories included) and its power, cadence, resistance, speed
+and heart rate second by second. Power before 2026 is scaled by 0.75 (`PELOTON_POWER_FIX` in
+`ride.py`), because the bike it was written for read high until then; set it to 1 if yours didn't. Sign in on the
 Import page: the password is used once and only the renewable token Peloton gives back is kept
 (Keychain item `rides-peloton-token`). From the command line, put your email and password in the
 Keychain instead with `security add-generic-password -s rides-peloton -a EMAIL -w`; the first run
-swaps them for the token, after which the password entry can be deleted. Classes you deleted from Rides are not re-added.
+swaps them for the token, after which the password entry can be deleted.
+
+A class that starts within 10 minutes of a ride already in Rides is taken as the same ride and left
+out. To leave out any other class, add it to `Activities/Peloton/removed.json` as
+`[{"id": "…", "title": "…"}]` (the id is the class's file name) and run `ride.py rebuild`.
 
 ## Commands
 
@@ -135,8 +137,7 @@ swaps them for the token, after which the password entry can be deleted. Classes
 | `ride.py open` | The same in a browser tab instead, stopping a few minutes after the tab closes |
 | `ride.py sync [--since YYYY-MM-DD]` | Download new activities from Garmin and import the new rides |
 | `ride.py import [folder or .fit ...]` | Import .fit files (default: iCloud Drive › Rides) |
-| `ride.py import-peloton CSV` | Add classes from Peloton's workouts CSV export |
-| `ride.py sync-peloton` | Download second-by-second data for Peloton classes |
+| `ride.py sync-peloton` | Download and add new Peloton classes |
 | `ride.py rebuild` | Make the database again from iCloud Drive › Rides |
 | `ride.py rebuild-segments` | Recompute segments and efforts from the database |
 

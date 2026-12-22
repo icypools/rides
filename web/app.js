@@ -1611,10 +1611,9 @@ function importResult(c = {}) {
   const parts = [];
   if (c.imported) parts.push(`added ${plural(c.imported, "ride")}`);
   if (c["new class"]) parts.push(`added ${plural(c["new class"], "new class")}`);
-  if (c["streams added"]) parts.push(`second-by-second data for ${plural(c["streams added"], "class")}`);
   const already = (c.known || 0) + (c.duplicate || 0);
   if (already) parts.push(`${already} ${already === 1 ? "was" : "were"} already here`);
-  if (c.skipped || c["skipped (not cycling)"]) parts.push(`${(c.skipped || 0) + (c["skipped (not cycling)"] || 0)} skipped (not rides)`);
+  if (c.skipped) parts.push(`${c.skipped} skipped (not rides)`);
   if (c.error) parts.push(`${c.error} couldn't be read`);
   const text = parts.join(", ") || "nothing new";
   return text[0].toUpperCase() + text.slice(1) + ".";
@@ -1667,18 +1666,13 @@ async function importPage(note) {
         ${pel.signed_in ? `
           <p>New classes come in, second by second, each time the app checks.</p>
           <p><button id="p-sync" class="primary">Get new classes now</button> <button id="p-out">Sign out</button></p>` : `
-          <p>Sign in to bring in your classes with their second-by-second power, cadence and heart rate.</p>
+          <p>Sign in to bring in all your cycling classes, old and new, with their second-by-second power, cadence and heart rate.</p>
           <form id="p-form" class="imp-form">
             <input id="p-email" type="email" placeholder="Peloton email" autocomplete="username">
             <input id="p-pass" type="password" placeholder="Password" autocomplete="current-password">
             <button class="primary">Sign in</button>
           </form>
           <p class="muted small">Your password is used once to sign in and isn't saved. Rides keeps only the token Peloton gives back, in your Mac's Keychain.</p>`}
-        <h3>Older classes</h3>
-        <ol class="imp-steps">
-          <li>On onepeloton.com, open your profile › Workouts › Download Workouts.</li>
-          <li><button id="p-csv">Choose the workouts CSV…</button>${pel.csv ? ` <span class="muted">Last imported ${longDate(pel.csv)}.</span>` : ""}</li>
-        </ol>
         <p id="p-msg" class="imp-msg"></p>
       </section>
 
@@ -1689,8 +1683,7 @@ async function importPage(note) {
         <p id="f-msg" class="imp-msg"></p>
       </section>
     </div>
-    <input id="imp-files" type="file" multiple accept=".fit,.gz,.zip" hidden>
-    <input id="imp-csv" type="file" accept=".csv" hidden>`;
+    <input id="imp-files" type="file" multiple accept=".fit,.gz,.zip" hidden>`;
 
   const $ = id => document.getElementById(id);
   const msg = (id, text, kind = "") => { const el = $(id); el.textContent = text; el.className = "imp-msg " + kind; };
@@ -1775,18 +1768,7 @@ async function importPage(note) {
     busy($("p-sync"), false);
     if (!r.ok) return msg("p-msg", r.error, "error");
     msg("p-msg", importResult(r.counts), "ok");
-    if (r.counts["new class"] || r.counts["streams added"]) await reload("p-msg", importResult(r.counts));
-  };
-  $("p-csv").onclick = () => $("imp-csv").click();
-  $("imp-csv").onchange = async e => {
-    const f = e.target.files[0];
-    e.target.value = "";
-    if (!f) return;
-    msg("p-msg", "Importing the workouts CSV…");
-    const r = await post("api/import/peloton-csv", f);
-    if (!r.ok) return msg("p-msg", "Import failed: " + r.error, "error");
-    msg("p-msg", importResult(r.counts), "ok");
-    if (r.counts.imported) await reload("p-msg", importResult(r.counts));
+    if (r.counts["new class"]) await reload("p-msg", importResult(r.counts));
   };
   if (note && $(note.id)) msg(note.id, note.text, "ok");
 }

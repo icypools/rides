@@ -1,4 +1,4 @@
-"""Second-by-second Peloton data (power, cadence, speed, resistance, heart rate) for your classes.
+"""Your Peloton classes: totals and second-by-second power, cadence, speed, resistance and heart rate.
 
 Peloton has no public API. This uses the one its own website uses (api.onepeloton.com), the
 same way the community Home Assistant integration does (github.com/edwork/homeassistant-peloton-sensor):
@@ -28,7 +28,7 @@ API = "https://api.onepeloton.com"
 TOKEN_URL = "https://auth.onepeloton.com/oauth/token"
 CLIENT_ID = "mgsmWCD0A8Qn6uz6mmqI6qeBNHH9IPwS"   # Peloton's own web app (they offer no other)
 LOGIN_SERVICE, TOKEN_SERVICE = "rides-peloton", "rides-peloton-token"
-WORKOUT_URL = "https://members.onepeloton.com/profile/workouts/{}"
+REMOVED = PELOTON_DIR / "removed.json"   # classes to leave out of Rides: [{"id": ..., "title": ...}]
 
 
 class PelotonError(Exception):
@@ -155,14 +155,24 @@ class Client:
 
 
 
+def class_files():
+    return sorted(p for p in PELOTON_DIR.glob("*.json") if p != REMOVED)
+
+
+def removed():
+    """Ids of the classes you don't want in Rides."""
+    return {c["id"] for c in json.loads(REMOVED.read_text())} if REMOVED.exists() else set()
+
+
 def download(progress=print):
     """Save every cycling class's workout + second-by-second graph to PELOTON_DIR (skips ones
     already saved). Returns the paths of all saved classes."""
     PELOTON_DIR.mkdir(parents=True, exist_ok=True)
     c = Client()
+    skip = removed()
     out = []
     for w in c.cycling_workouts():
-        if w.get("status") != "COMPLETE":
+        if w.get("status") != "COMPLETE" or w["id"] in skip:
             continue
         p = PELOTON_DIR / f"{w['id']}.json"
         if not p.exists():

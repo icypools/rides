@@ -6,7 +6,7 @@ Commands:
   ride.py serve                         the server behind the Rides window app (stops with it)
   ride.py sync [--since YYYY-MM-DD]     download new rides from Garmin's Personal API, then import
   ride.py import [FOLDER_OR_FILE ...]   add .fit files (skips files already imported, by SHA-256)
-  ride.py import-peloton CSV            add classes from Peloton's workouts CSV export
+  ride.py sync-peloton                  download and add new Peloton classes
   ride.py rebuild                       make the database again from iCloud Drive › Rides
   ride.py rebuild-segments              recompute segments and efforts from the database only
 
@@ -949,8 +949,8 @@ def connect():
 
 
 def rebuild_db():
-    """Make the database again from iCloud Drive › Rides alone: every .fit file, then Peloton's
-    CSV and saved classes, then segments. Built under a temporary name and swapped in at the end,
+    """Make the database again from iCloud Drive › Rides alone: every .fit file and Peloton
+    class, and the segments they make. Built under a temporary name and swapped in at the end,
     so the app never sees half a database."""
     global DB_PATH
     final = DB_PATH
@@ -959,9 +959,7 @@ def rebuild_db():
     DB_PATH = tmp
     try:
         import_paths([FIT_DIR])
-        if PELOTON_CSV.exists():
-            import_peloton(PELOTON_CSV)
-        import_peloton_streams(download=False)
+        import_peloton(download=False)
         con = connect()
         con.execute("VACUUM")
         con.close()
@@ -973,80 +971,62 @@ def rebuild_db():
 
 # ---------------------------------------------------------------- Peloton
 
-PELOTON_CSV = PELOTON_DIR / "workouts.csv"
-ZONES = {"UTC": 0, "GMT": 0, "EST": -5, "EDT": -4, "CST": -6, "CDT": -5, "MST": -7, "MDT": -6,
-         "PST": -8, "PDT": -7}
+PELOTON_POWER_FIX = 0.75   # the Peloton read high before 2026 (see README)
+PELOTON_FIX_UNTIL = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc).timestamp()
 
 
-def peloton_title(title, instructor):
-    return (title or "Peloton ride") + (f" with {instructor}" if instructor else "")
+def peloton_title(ride):
+    title = ride.get("title") or "Peloton ride"
+    name = (ride.get("instructor") or {}).get("name")
+    return f"{title} with {name}" if name and name.lower() not in title.lower() else title   # not "Just Ride with JUST RIDE"
 
 
-def peloton_row_ts(row):
-    """A CSV row's start, as a Unix time (None if unreadable). The CSV's zone label ignores
-    daylight saving; Peloton's API time replaces it once the class's data is downloaded."""
-    m = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d) \(([+-]\d\d|[A-Z]+)\)", row.get("Workout Timestamp") or "")
-    if not m:
-        return None
-    zone = m.group(2)
-    hours = int(zone) if zone[0] in "+-" else ZONES.get(zone, 0)
-    start = dt.datetime.strptime(m.group(1), "%Y-%m-%d %H:%M").replace(tzinfo=dt.timezone(dt.timedelta(hours=hours)))
-    return int(start.timestamp())
+def peloton_totals(w):
+    """A class's totals as Peloton gives them, with the power fix."""
+    g = w["performance_graph"]
+    v = {x["slug"]: x for x in (g.get("summaries") or []) + (g.get("average_summaries") or [])}
+
+    def get(slug):
+        x = v.get(slug) or {}
+        k = 1.609344 if x.get("display_unit") in ("mi", "mph") else 1
+        return x["value"] * k if x.get("value") else None
+    fix = PELOTON_POWER_FIX if w["start_time"] < PELOTON_FIX_UNTIL else 1
+    watts, kj, km, kmh = get("avg_output"), get("total_output"), get("distance"), get("avg_speed")
+    if kmh and kmh > 97:   # a broken class record (e.g. 221 mph): drop the impossible numbers
+        km = kmh = None
+    secs = g.get("duration") or None
+    return dict(elapsed_s=secs, moving_s=secs, distance_m=km and km * 1000, avg_speed=kmh and kmh / 3.6,
+                avg_power=watts and math.floor(watts * fix + 0.5), work_kj=kj and math.floor(kj * fix + 0.5),
+                avg_cadence=get("avg_cadence"), calories=get("calories"))
 
 
-def merge_peloton_csv(csv_path):
-    """Add a new Peloton export to the kept CSV: only classes newer than the newest one already
-    kept, so earlier corrections (classes you removed, the pre-2026 power fix) stay as they are."""
-    import csv
-    import io
-    new = list(csv.DictReader(open(csv_path, newline="", encoding="utf-8-sig")))
-    if not PELOTON_CSV.exists():
-        rows, fields = [], list(new[0].keys()) if new else []
-    else:
-        with open(PELOTON_CSV, newline="", encoding="utf-8-sig") as f:
-            r = csv.DictReader(f)
-            rows, fields = list(r), r.fieldnames
-    newest = max((peloton_row_ts(r) or 0 for r in rows), default=0)
-    rows += [r for r in new if (peloton_row_ts(r) or 0) > newest]
-    out = io.StringIO()
-    w = csv.DictWriter(out, fieldnames=fields, extrasaction="ignore", lineterminator="\n")
-    w.writeheader()
-    w.writerows(rows)
-    write_atomic(PELOTON_CSV, out.getvalue())
-
-
-def import_peloton(csv_path):
-    """Add cycling classes from Peloton's workout CSV export (summary numbers only: Peloton's
-    CSV has no second-by-second data). Each class is keyed by its start time, so re-importing
-    a newer export only adds new classes."""
-    import csv
-    csv_path = Path(csv_path).expanduser()
-    if csv_path.resolve() != PELOTON_CSV.resolve():
-        merge_peloton_csv(csv_path)   # keep the source so the database can be rebuilt
+def import_peloton(download=True):
+    """Peloton classes, from the file peloton.py saves for each one: totals and second-by-second
+    data. Classes in removed.json are left out, and so is one you also recorded as a ride."""
+    from concurrent.futures import ThreadPoolExecutor
+    import peloton
+    if download:
+        peloton.download()
     con = connect()
-    counts = {}
-    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-
-    def num(v):
-        v = (v or "").replace(",", "").replace("%", "").strip()
-        try:
-            return float(v)
-        except ValueError:
-            return None
-
-    for row in csv.DictReader(open(PELOTON_CSV, newline="", encoding="utf-8-sig")):
-        if row.get("Fitness Discipline") != "Cycling":
-            counts["skipped (not cycling)"] = counts.get("skipped (not cycling)", 0) + 1
-            continue
-        ts = peloton_row_ts(row)
-        if ts is None:
-            counts["unreadable time"] = counts.get("unreadable time", 0) + 1
+    # Files already looked at aren't opened again: iCloud may have to download them to do that.
+    con.execute("CREATE TABLE IF NOT EXISTS peloton_files (name TEXT PRIMARY KEY)")
+    done = {r[0] for r in con.execute("SELECT name FROM peloton_files")}
+    removed = peloton.removed()
+    paths = [p for p in peloton.class_files() if p.stem not in removed]
+    new = [p for p in paths if p.name not in done]
+    counts = {"known": len(paths) - len(new)}
+    with ThreadPoolExecutor(16) as pool:   # together, as iCloud may have to download them
+        texts = list(pool.map(Path.read_text, new))
+    for path, text in zip(new, texts):
+        con.execute("INSERT INTO peloton_files VALUES (?)", (path.name,))
+        w = json.loads(text)
+        ts = int(w["start_time"])
+        if con.execute("SELECT 1 FROM activities WHERE source='peloton' AND start_ts=?", (ts,)).fetchone():
+            counts["known"] += 1
             continue
         key = f"peloton:{ts}"
-        if con.execute("SELECT 1 FROM files WHERE sha256=?", (key,)).fetchone():
-            counts["known"] = counts.get("known", 0) + 1
-            continue
-        base = dict(sha256=key, path=str(PELOTON_CSV), imported_at=now)
+        base = dict(sha256=key, path=str(path), size_bytes=len(text),
+                    imported_at=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"))
         dup = con.execute("SELECT id FROM activities WHERE abs(start_ts-?) <= 600 AND source != 'peloton'",
                           (ts,)).fetchone()  # back-to-back classes (warm-up, then ride) are not duplicates
         if dup:
@@ -1054,100 +1034,20 @@ def import_peloton(csv_path):
                                       note="a ride already starts within 10 minutes of this class"))
             counts["duplicate"] = counts.get("duplicate", 0) + 1
             continue
-        minutes = num(row.get("Length (minutes)"))
-        mph, miles = num(row.get("Avg. Speed (mph)")), num(row.get("Distance (mi)"))
-        if mph and mph > 60:  # a broken class record (e.g. 221 mph): drop the impossible numbers
-            mph = miles = None
-        title = peloton_title(row.get("Title"), row.get("Instructor Name"))
         insert(con, "files", dict(base, status="imported"))
         aid = insert(con, "activities", dict(
             file_sha256=key, source="peloton", category="peloton", indoor=1, world="peloton",
-            title=title, sport="cycling", sub_sport="indoor_cycling",
-            start_time=dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat().replace("+00:00", "Z"), start_ts=ts,
-            elapsed_s=minutes * 60 if minutes else None, moving_s=minutes * 60 if minutes else None,
-            distance_m=miles * 1609.344 if miles else None,
-            avg_speed=mph * 0.44704 if mph else None, avg_power=num(row.get("Avg. Watts")) or None,
-            work_kj=num(row.get("Total Output")) or None, avg_cadence=num(row.get("Avg. Cadence (RPM)")) or None,
-            avg_hr=num(row.get("Avg. Heartrate")), calories=num(row.get("Calories Burned")),
-            has_gps=0, has_power=int(bool(num(row.get("Avg. Watts")))), has_hr=int(bool(num(row.get("Avg. Heartrate")))),
-            device_manufacturer="peloton", extra=json.dumps(row, separators=(",", ":"))))
+            title=peloton_title(w.get("ride") or {}), sport="cycling", sub_sport="indoor_cycling",
+            start_time=dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat().replace("+00:00", "Z"),
+            start_ts=ts, has_gps=0, device_manufacturer="peloton",
+            extra=json.dumps({"peloton_id": w["id"]}), **peloton_totals(w)))
         con.execute("UPDATE files SET activity_id=? WHERE sha256=?", (aid, key))
-        counts["imported"] = counts.get("imported", 0) + 1
+        add_peloton_records(con, aid, w, peloton)
+        counts["new class"] = counts.get("new class", 0) + 1
     con.commit()
     con.close()
-    if counts.get("imported"):   # their second-by-second data may already be here, unmatched until now
-        con = connect()
-        con.execute("DROP TABLE IF EXISTS peloton_files")
-        con.commit()
-        con.close()
     print("peloton:", ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
     return counts
-
-
-PELOTON_POWER_FIX = 0.75   # the Peloton read high before 2026 (see README); same fix as the CSV
-PELOTON_FIX_UNTIL = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc).timestamp()
-
-
-def import_peloton_streams(download=True):
-    """Second-by-second data for Peloton classes, from Peloton's API (peloton.py). Classes already
-    in Rides (from the CSV) get their records; a class newer than any in Rides is added. An older
-    class with no match is one you removed from Rides: it is listed, not added."""
-    from concurrent.futures import ThreadPoolExecutor
-    import peloton
-    if download:
-        peloton.download()
-    con = connect()
-    newest = con.execute("SELECT max(start_ts) FROM activities WHERE source='peloton'").fetchone()[0] or 0
-    # Files already looked at aren't opened again: iCloud may have to download them to do that.
-    con.execute("CREATE TABLE IF NOT EXISTS peloton_files (name TEXT PRIMARY KEY)")
-    done = {r[0] for r in con.execute("SELECT name FROM peloton_files")}
-    counts, not_in_rides = {}, []
-    paths = sorted(peloton.PELOTON_DIR.glob("*.json"))
-    new = [p for p in paths if p.name not in done]
-    if len(paths) > len(new):
-        counts["known"] = len(paths) - len(new)
-    with ThreadPoolExecutor(16) as pool:   # together, as iCloud may have to download them
-        texts = list(pool.map(Path.read_text, new))
-    for path, text in zip(new, texts):
-        con.execute("INSERT INTO peloton_files VALUES (?)", (path.name,))
-        w = json.loads(text)
-        ts = int(w["start_time"])
-        # The CSV has start minutes, and its time-zone label ignores daylight saving (1 h off in
-        # summer): match to the minute, or to the minute an hour either way. Peloton's API time wins.
-        row = con.execute("SELECT id FROM activities WHERE source='peloton' AND (start_ts BETWEEN ?-59 AND ? "
-                          "OR abs(abs(start_ts-?)-3600) <= 59) ORDER BY abs(start_ts-?) LIMIT 1",
-                          (ts, ts, ts, ts)).fetchone()
-        ride_ = w.get("ride") or {}
-        title = peloton_title(ride_.get("title"), (ride_.get("instructor") or {}).get("name"))
-        if row:
-            aid = row[0]
-            if con.execute("SELECT 1 FROM records WHERE activity_id=? LIMIT 1", (aid,)).fetchone():
-                counts["known"] = counts.get("known", 0) + 1
-                continue
-            con.execute("UPDATE activities SET start_ts=?, start_time=? WHERE id=?",
-                        (ts, dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat().replace("+00:00", "Z"), aid))
-        elif ts > newest:
-            key = f"peloton:{ts}"
-            insert(con, "files", dict(sha256=key, path=str(path), imported_at=dt.datetime.now(dt.timezone.utc)
-                                      .isoformat(timespec="seconds"), status="imported"))
-            aid = insert(con, "activities", dict(
-                file_sha256=key, source="peloton", category="peloton", indoor=1, world="peloton",
-                title=title, sport="cycling", sub_sport="indoor_cycling",
-                start_time=dt.datetime.fromtimestamp(ts, dt.timezone.utc).isoformat().replace("+00:00", "Z"),
-                start_ts=ts, has_gps=0, device_manufacturer="peloton"))
-            con.execute("UPDATE files SET activity_id=? WHERE sha256=?", (aid, key))
-            counts["new class"] = counts.get("new class", 0) + 1
-        else:
-            not_in_rides.append((ts, title, peloton.WORKOUT_URL.format(w["id"])))
-            continue
-        add_peloton_records(con, aid, w, peloton)
-        counts["streams added"] = counts.get("streams added", 0) + 1
-    con.commit()
-    print("peloton streams:", ", ".join(f"{k} {v}" for k, v in sorted(counts.items())) or "nothing new")
-    for ts, title, url in not_in_rides:
-        print(f"peloton: not in Rides (deleted?): {dt.datetime.fromtimestamp(ts):%Y-%m-%d %H:%M} {title} {url}")
-    con.close()
-    return counts, not_in_rides
 
 
 def add_peloton_records(con, aid, w, peloton):
@@ -1191,7 +1091,7 @@ def add_peloton_records(con, aid, w, peloton):
              avg_cadence=sum(cad) / len(cad) if cad else None,
              distance_m=dist or None, elapsed_s=secs_total, moving_s=secs_total,
              avg_speed=dist / secs_total if dist and secs_total else None)
-    # Keep the CSV's numbers where it had them; fill in what it lacked (NP, maxima) from the stream.
+    # Keep Peloton's own totals where it gives them; fill in what it lacked (NP, maxima) from the stream.
     cur = dict(zip(a, con.execute(f"SELECT {','.join(a)} FROM activities WHERE id=?", (aid,)).fetchone()))
     upd = {k: v for k, v in a.items() if v is not None and (cur[k] is None or k.startswith(("max_", "np", "has_")))}
     if upd:
@@ -1432,8 +1332,7 @@ def import_status():
         when = garmin.key_expiry()
         g.update(expires=when.isoformat(), days_left=(when - dt.date.today()).days)
     return {"garmin": g, "rides": by_source,
-            "peloton": {"signed_in": peloton.has_login(),
-                        "csv": dt.date.fromtimestamp(PELOTON_CSV.stat().st_mtime).isoformat() if PELOTON_CSV.exists() else None},
+            "peloton": {"signed_in": peloton.has_login()},
             "zwift": {"folder": str(ZWIFT_FOLDER) if ZWIFT_FOLDER.is_dir() else None}}
 
 
@@ -1483,8 +1382,8 @@ def import_batch(batch):
 
 def cmd_import(args):
     import_paths(args.paths or [FIT_DIR])
-    if not args.paths and PELOTON_CSV.exists():
-        import_peloton(PELOTON_CSV)
+    if not args.paths:
+        import_peloton(download=False)
 
 
 def cmd_sync(args):
@@ -1504,10 +1403,6 @@ def cmd_rebuild(args):
 
 def cmd_rebuild_db(args):
     rebuild_db()
-
-
-def cmd_peloton(args):
-    import_peloton(args.csv)
 
 
 def cmd_open(args, window=False):
@@ -1536,7 +1431,7 @@ def cmd_open(args, window=False):
     # No database on this Mac yet (a new Mac, or it was deleted): make it from iCloud Drive › Rides.
     # The page waits for it; syncing waits too (it needs sync_lock).
     ready = threading.Event()
-    if DB_PATH.exists() or not (any(FIT_DIR.glob("*.fit")) or PELOTON_CSV.exists()):
+    if DB_PATH.exists() or not (any(FIT_DIR.glob("*.fit")) or any(PELOTON_DIR.glob("*.json"))):
         ready.set()
     else:
         def first_build():
@@ -1691,7 +1586,7 @@ def cmd_open(args, window=False):
                         import peloton
                         if peloton.has_login():   # new Peloton classes, with their second-by-second data
                             try:
-                                c, _ = import_peloton_streams()
+                                c = import_peloton()
                                 added += c.get("new class", 0)
                             except Exception as e:   # Peloton trouble shouldn't stop the Garmin sync
                                 print("peloton sync failed:", e)
@@ -1730,12 +1625,6 @@ def cmd_open(args, window=False):
                         if counts.get("imported"):
                             rebuild_in_background()
                         return self.reply(200, {"ok": True, "counts": counts})
-                    if route_ == "peloton-csv":
-                        import tempfile
-                        with tempfile.TemporaryDirectory() as tmp, sync_lock:
-                            f = Path(tmp) / "workouts.csv"
-                            f.write_bytes(raw)
-                            return self.reply(200, {"ok": True, "counts": import_peloton(f)})
                     if route_ == "peloton-login":
                         body = json.loads(raw)
                         try:
@@ -1750,7 +1639,7 @@ def cmd_open(args, window=False):
                         return self.reply(200, {"ok": True})
                     if route_ == "peloton-sync":
                         with sync_lock:
-                            c, _ = import_peloton_streams()
+                            c = import_peloton()
                         return self.reply(200, {"ok": True, "counts": c})
                 except Exception as e:
                     return self.reply(200, {"ok": False, "error": str(e)})
@@ -1848,12 +1737,9 @@ def main():
     p = sub.add_parser("sync", help="download new rides from Garmin Connect and import them")
     p.add_argument("--since", help="YYYY-MM-DD (default: two days before the newest ride)")
     p.set_defaults(fn=cmd_sync)
-    p = sub.add_parser("import-peloton", help="add classes from Peloton's workouts CSV export")
-    p.add_argument("csv")
-    p.set_defaults(fn=cmd_peloton)
-    p = sub.add_parser("sync-peloton", help="download second-by-second data for your Peloton classes")
+    p = sub.add_parser("sync-peloton", help="download and add new Peloton classes")
     p.add_argument("--offline", action="store_true", help="only import data already downloaded")
-    p.set_defaults(fn=lambda a: import_peloton_streams(download=not a.offline))
+    p.set_defaults(fn=lambda a: import_peloton(download=not a.offline))
     p = sub.add_parser("rebuild", help="make the database again from iCloud Drive › Rides")
     p.set_defaults(fn=cmd_rebuild_db)
     p = sub.add_parser("rebuild-segments", help="recompute segments from the database")
